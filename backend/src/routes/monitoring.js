@@ -43,10 +43,6 @@ router.use(rateLimit('agent', byIp)); // whole agent plane, generous (office NAT
 // Agent plane only (enrol / config / ingest / download). Dashboard reads live in
 // portal-monitoring.js behind the portal JWT — no Entra anywhere here.
 
-// Dev convenience: if no enrollment secret is configured we accept enrollment.
-// Production uses per-organisation enrolment keys; set this to lock the legacy path.
-const ENROLLMENT_SECRET = process.env.MONITORING_ENROLLMENT_SECRET || null;
-
 // Agent policy â€” what/how the agent collects. Configurable via env.
 const AGENT_POLICY = {
   sampleIntervalSec: Number(process.env.MON_SAMPLE_INTERVAL_SEC) || 5,
@@ -64,10 +60,10 @@ const AGENT_POLICY = {
 // POST /api/monitoring/enroll â€” first-run handshake. Provisioned secret in,
 // one-time agent token out (only its hash is stored).
 //
-// Product build: the agent presents a per-organisation `enrollmentKey`, which
-// resolves the Organisation (and an optional default Group) the device belongs
-// to â€” no Microsoft Entra anywhere. The legacy global `enrollmentSecret` path is
-// kept for the internal Scenario-B build (organisation stays null).
+// The agent presents a per-organisation `enrollmentKey`, which resolves the
+// Organisation (and an optional default Group) the device belongs to. H7: the
+// old global MONITORING_ENROLLMENT_SECRET and Entra paths are gone, so every
+// device belongs to a company.
 // H2: refuse floods and key guessing before doing any work.
 function enrollLimiter(req, res, next) {
   const ip = req.ip || 'unknown';
@@ -84,49 +80,35 @@ function enrollLimiter(req, res, next) {
 // H4's general limiter runs first; H2 adds the per-key limit and the
 // failure-based block with an alert to Techlogic.
 router.post('/enroll', rlEnroll, enrollLimiter, asyncHandler(async (req, res) => {
-  const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion, previousDeviceId, machineHash } =
-    req.body || {};
+  const { enrollmentKey, deviceName, agentVersion, previousDeviceId, machineHash } = req.body || {};
 
+  // H7: a company enrolment key is the only way in.
+  if (!enrollmentKey || typeof enrollmentKey !== 'string') {
+    return res.status(401).json({ code: 'key_required', error: 'An enrollment key is required. Use the company installer from the portal.' });
+  }
   if (!deviceName) {
     return res.status(400).json({ error: 'deviceName is required' });
   }
 
-  // Resolve the tenant. A per-org key takes precedence over the legacy secret.
-  let organisationId = null;
-  let defaultGroupId = null;
-  let reenrolOnly = false; // H2: a rotated key in its 30-day grace
-  if (enrollmentKey) {
-    const key = await prisma.enrollmentKey.findUnique({
-      where: { keyHash: hashEnrollmentKey(enrollmentKey) },
-    });
-    const usable = keyUsable(key);
-    if (!usable.ok) {
-      return res.status(401).json({ error: 'Invalid or inactive enrollment key' });
-    }
-    reenrolOnly = usable.reenrolOnly;
-    organisationId = key.organisationId;
-    defaultGroupId = key.defaultGroupId;
-  } else if (ENROLLMENT_SECRET) {
-    if (enrollmentSecret !== ENROLLMENT_SECRET) {
-      return res.status(401).json({ error: 'Invalid enrollment secret' });
-    }
-  } else if (!enrollmentKey) {
-    return res.status(401).json({ error: 'An enrollment key is required' });
+  const key = await prisma.enrollmentKey.findUnique({
+    where: { keyHash: hashEnrollmentKey(enrollmentKey) },
+  });
+  const usable = keyUsable(key);
+  if (!usable.ok) {
+    return res.status(401).json({ error: 'Invalid or inactive enrollment key' });
   }
+  const reenrolOnly = usable.reenrolOnly; // H2: a rotated key in its 30-day grace
+  const organisationId = key.organisationId;
+  const defaultGroupId = key.defaultGroupId;
 
   const token = generateAgentToken();
   const tokenHash = hashAgentToken(token);
-
-  // Re-enrollment of a known device (by entraDeviceId) rotates its token.
-  const existing = entraDeviceId
-    ? await prisma.monitoredDevice.findUnique({ where: { entraDeviceId } })
-    : null;
 
   // G5 "Force re-enrol": the admin cleared this device's token; the agent
   // re-enrols with its key and names its old record, which it gets back (same
   // history, owner and people). Only for a record in the same company that is
   // waiting for exactly this, so a key holder cannot take over a live device.
-  const forced = !existing && previousDeviceId && organisationId
+  const forced = previousDeviceId
     ? await prisma.monitoredDevice.findFirst({
         where: { id: String(previousDeviceId), organisationId, agentTokenHash: null, reenrolRequestedAt: { not: null } },
       })
@@ -144,12 +126,12 @@ router.post('/enroll', rlEnroll, enrollLimiter, asyncHandler(async (req, res) =>
   // reuse its record and add a token for this agent, leaving other users'
   // agents on the same PC enrolled.
   const machineId = organisationId ? machineIdFor(organisationId, machineHash) : null;
-  const samePc = !existing && machineId
+  const samePc = machineId
     ? await prisma.monitoredDevice.findUnique({ where: { organisationId_machineId: { organisationId, machineId } } })
     : null;
   // H2: a rotated key can bring back a PC this company already has (same
   // machine, or Force re-enrol above), never enrol a new one.
-  if (reenrolOnly && !existing && !(samePc && samePc.status !== 'RETIRED')) {
+  if (reenrolOnly && !(samePc && samePc.status !== 'RETIRED')) {
     return res.status(401).json({ code: 'key_rotated', error: 'This installer key has been replaced. Download the new installer from the portal.' });
   }
   if (samePc && samePc.status !== 'RETIRED') {
@@ -166,17 +148,9 @@ router.post('/enroll', rlEnroll, enrollLimiter, asyncHandler(async (req, res) =>
     return res.status(201).json({ deviceId: samePc.id, agentToken: token, policy: await policyForDevice(samePc) });
   }
 
-  const device = existing
-    ? await prisma.monitoredDevice.update({
-        where: { id: existing.id },
-        data: {
-          deviceName, azureTenantId, agentVersion, agentTokenHash: tokenHash, status: 'ACTIVE', disabledReason: null,
-          ...(organisationId ? { organisationId, defaultGroupId } : {}),
-        },
-      })
-    : await prisma.monitoredDevice.create({
-        data: { deviceName, entraDeviceId, azureTenantId, agentVersion, agentTokenHash: tokenHash, organisationId, defaultGroupId, machineId },
-      });
+  const device = await prisma.monitoredDevice.create({
+    data: { deviceName, agentVersion, agentTokenHash: tokenHash, organisationId, defaultGroupId, machineId },
+  });
 
   // Token is returned exactly once; it cannot be recovered later.
   res.status(201).json({ deviceId: device.id, agentToken: token, policy: await policyForDevice(device) });
@@ -319,12 +293,11 @@ router.post('/heartbeat', authenticateAgentAllowDisabled, rlHeartbeat, asyncHand
   });
 }));
 
-// Resolve the MonitoredEmployee an ingest batch belongs to. Three paths:
-//   A. claim code  â†’ bind a pre-created (named) employee to this OS account;
-//   B. capture     â†’ upsert by (organisationId, localAccountKey), UNMAPPED until
-//                     an admin maps it (product build);
-//   legacy         â†’ upsert by entraUserId when the device has no organisation
-//                     (internal Scenario-B build, unchanged behaviour).
+// Resolve the MonitoredEmployee an ingest batch belongs to. Two paths:
+//   A. claim code  -> bind a pre-created (named) employee to this OS account;
+//   B. capture     -> upsert by (organisationId, localAccountKey), UNMAPPED until
+//                     an admin maps it.
+// H7: the Entra (no company) path is removed; such a device is refused.
 //
 // Returns null when the person must not be monitored; `why` (optional) then
 // gets { reason, employeeId } for the not-monitored log (G2).
@@ -351,25 +324,7 @@ export async function resolveEmployee(device, employee, localKey, why = {}) {
     // Invalid/used code â†’ fall through and capture by localKey instead.
   }
 
-  // Legacy internal build: no organisation â†’ identity is the Entra id.
-  if (!orgId) {
-    return prisma.monitoredEmployee.upsert({
-      where: { entraUserId: localKey },
-      update: {
-        upn: employee?.upn ?? undefined,
-        displayName: employee?.displayName ?? undefined,
-        primaryDeviceId: device.id,
-      },
-      create: {
-        entraUserId: localKey,
-        localAccountKey: localKey,
-        upn: employee?.upn,
-        displayName: employee?.displayName,
-        primaryDeviceId: device.id,
-        claimStatus: 'CLAIMED',
-      },
-    });
-  }
+  if (!orgId) return null; // H7: no company, no monitoring (ingest refuses these first)
 
   // Path B â€” capture-then-map (product): key by tenant-scoped OS account.
   const existing = await prisma.monitoredEmployee.findUnique({
@@ -435,18 +390,20 @@ export async function resolveEmployee(device, employee, localKey, why = {}) {
 
 // POST /api/monitoring/ingest â€” batched upload of activity + session events.
 // Idempotent via clientEventId. Body:
-//   { employee: { localAccountKey, displayName, claimCode?,  // product build
-//                 entraUserId?, upn? },                       // internal build
+//   { employee: { localAccountKey, displayName, claimCode?, upn? },
 //     agentVersion?, events: [...], sessionEvents: [...] }
 router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res) => {
   const device = req.device;
   const { employee, events = [], sessionEvents = [], agentVersion } = req.body || {};
 
-  // Identity key: the OS account (product) or the Entra id/upn (internal).
-  const localKey =
-    employee?.localAccountKey || employee?.entraUserId || (employee?.upn ? `upn:${employee.upn}` : null);
+  // H7: a device with no company (old global-secret enrolment) is refused.
+  if (!device.organisationId) {
+    return res.status(403).json({ code: 'no_company', error: 'This device is not linked to a company. Reinstall with the company installer from the portal.' });
+  }
+  // Identity key: the Windows account.
+  const localKey = employee?.localAccountKey || null;
   if (!localKey && !employee?.claimCode) {
-    return res.status(400).json({ error: 'employee.localAccountKey (or entraUserId/upn) is required' });
+    return res.status(400).json({ error: 'employee.localAccountKey is required' });
   }
   // G6: an oversized batch is no longer refused whole; events past the limit
   // are rejected individually (see validateActivityEvents) and resent later.
