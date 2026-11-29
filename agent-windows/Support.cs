@@ -3,7 +3,8 @@ using System.Text.Json;
 namespace ProductivityAgent;
 
 // Configuration (read-only, provisioned at install) + runtime state. Resolution
-// order: CLI flags → environment → JSON config file. Mirrors ../agent/src/config.js.
+// order: CLI flags, environment, JSON config file, then (F7, per-machine MSI)
+// HKLM\SOFTWARE\Policies\Techlogic\Productivity and HKLM\SOFTWARE\Techlogic\Productivity.
 internal sealed class Config
 {
     public string ServerUrl { get; private set; } = "";
@@ -22,10 +23,56 @@ internal sealed class Config
     // H2: the key saved (encrypted) at first start, used when it is not on the command line.
     public void UseSavedKey(string key) => EnrollmentKey = key;
 
-    public static Config Load(string[] args)
+    public static Config Load(string[] args) => Load(args, MachineSetting, null);
+
+    // F7: values the MSI wrote (SERVER, KEY, CLAIM). Group Policy wins over the MSI.
+    internal static string? MachineSetting(string name)
+    {
+        foreach (var key in new[] { @"SOFTWARE\Policies\Techlogic\Productivity", @"SOFTWARE\Techlogic\Productivity" })
+        {
+            try
+            {
+                using var k = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64).OpenSubKey(key);
+                if (k?.GetValue(name) is string v && !string.IsNullOrWhiteSpace(v)) return v.Trim();
+            }
+            catch { /* no access: treat as unset */ }
+        }
+        return null;
+    }
+
+    // F7: where state, spool and health files live. Next to the exe for the
+    // per-user install (F4); %LOCALAPPDATA%\TechlogicProductivity when the exe
+    // is in a folder the user cannot write (Program Files, per-machine MSI), so
+    // every user of a shared PC has their own state.
+    internal static string DefaultDataDir(string exeDir, Func<string, bool>? writable = null)
+    {
+        writable ??= DirWritable;
+        var pf = new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }
+            .Where(p => !string.IsNullOrEmpty(p));
+        var underProgramFiles = pf.Any(p => Path.GetFullPath(exeDir).StartsWith(Path.GetFullPath(p) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        if (!underProgramFiles && writable(exeDir)) return exeDir;
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TechlogicProductivity");
+    }
+
+    private static bool DirWritable(string dir)
+    {
+        try
+        {
+            var probe = Path.Combine(dir, $".write-test-{Environment.ProcessId}");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    // Directory of the state file: health, watchdog and update records live here too.
+    public string DataDir => Path.GetDirectoryName(Path.GetFullPath(StatePath)) ?? ".";
+
+    internal static Config Load(string[] args, Func<string, string?> machine, string? exeDirOverride)
     {
         var cli = ParseArgs(args);
-        var exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? Directory.GetCurrentDirectory();
+        var exeDir = exeDirOverride ?? Path.GetDirectoryName(Environment.ProcessPath) ?? Directory.GetCurrentDirectory();
         var configPath = cli.GetValueOrDefault("config")
                          ?? Environment.GetEnvironmentVariable("AGENT_CONFIG")
                          ?? Path.Combine(exeDir, "agent.config.json");
@@ -43,24 +90,26 @@ internal sealed class Config
         {
             ServerUrl = cli.GetValueOrDefault("server")
                         ?? Environment.GetEnvironmentVariable("AGENT_SERVER_URL")
-                        ?? FromFile("serverUrl") ?? "",
+                        ?? FromFile("serverUrl") ?? machine("ServerUrl") ?? "",
             EnrollmentKey = cli.GetValueOrDefault("key")
                         ?? Environment.GetEnvironmentVariable("AGENT_ENROLLMENT_KEY")
-                        ?? FromFile("enrollmentKey"),
+                        ?? FromFile("enrollmentKey") ?? machine("EnrollmentKey"),
             ClaimCode = cli.GetValueOrDefault("claim")
                         ?? Environment.GetEnvironmentVariable("AGENT_CLAIM_CODE")
-                        ?? FromFile("claimCode"),
+                        ?? FromFile("claimCode") ?? machine("ClaimCode"),
             Once = cli.ContainsKey("once"),
             DebugLogging = cli.ContainsKey("debug")
                         || Environment.GetEnvironmentVariable("AGENT_DEBUG") is "1" or "true"
                         || (hasFile && file.TryGetProperty("debugLogging", out var dbg) && dbg.ValueKind == JsonValueKind.True),
         };
         if (string.IsNullOrEmpty(cfg.ServerUrl))
-            throw new Exception("serverUrl is required (--server / AGENT_SERVER_URL / config.serverUrl)");
+            throw new Exception("serverUrl is required (--server / AGENT_SERVER_URL / config.serverUrl / MSI SERVER)");
         cfg.ServerUrl = cfg.ServerUrl.TrimEnd('/');
 
-        cfg.StatePath = FromFile("statePath") ?? Path.Combine(exeDir, "agent.state.json");
-        cfg.SpoolPath = FromFile("spoolPath") ?? Path.Combine(exeDir, "agent.spool.jsonl");
+        var dataDir = DefaultDataDir(exeDir);
+        cfg.StatePath = FromFile("statePath") ?? Path.Combine(dataDir, "agent.state.json");
+        cfg.SpoolPath = FromFile("spoolPath") ?? Path.Combine(dataDir, "agent.spool.jsonl");
+        try { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(cfg.StatePath))!); } catch { /* reported when the state is saved */ }
 
         if (hasFile && file.TryGetProperty("policy", out var p) && p.ValueKind == JsonValueKind.Object)
         {

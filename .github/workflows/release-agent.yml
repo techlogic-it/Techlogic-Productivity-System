@@ -92,6 +92,29 @@ jobs:
           "Signature: $($sig.Status) by $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { throw "Signature is $($sig.Status)" }
 
+      - name: Build MSI (F7, per-machine for Intune / Group Policy)
+        shell: pwsh
+        run: |
+          dotnet build installer/msi -c Release --nologo -p:AgentExe=$PWD/publish/ProductivityAgent.exe -p:ProductVersion=${{ env.VERSION }}
+          New-Item -ItemType Directory -Force publish-msi | Out-Null
+          Copy-Item installer/msi/bin/x64/Release/TechlogicProductivity.msi publish-msi/TechlogicProductivity-${{ env.VERSION }}.msi
+
+      - name: Sign MSI (F1)
+        if: env.IS_RELEASE == 'true' && env.HAS_SIGNING == 'true'
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files-folder: publish-msi
+          files-folder-filter: msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Checksum
         shell: pwsh
         run: |
@@ -105,7 +128,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ProductivityAgent
-          path: publish/ProductivityAgent.exe*
+          path: |
+            publish/ProductivityAgent.exe*
+            publish-msi/*.msi
 
       - name: Release notes
         if: env.IS_RELEASE == 'true'
@@ -127,6 +152,7 @@ jobs:
           files: |
             publish/ProductivityAgent.exe
             publish/ProductivityAgent.exe.sha256
+            publish-msi/*.msi
           body_path: release-notes.md
           generate_release_notes: true
 

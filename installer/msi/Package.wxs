@@ -1,0 +1,85 @@
+<!--
+  F7: Techlogic Productivity, per-machine.
+    msiexec /i TechlogicProductivity.msi SERVER=https://productivity.techlogicservices.co.uk KEY=<enrolment key> [CLAIM=<code>] /qn
+
+  - Installs to C:\Program Files\Techlogic\Productivity (allowed by AppLocker default rules).
+  - SERVER / KEY / CLAIM go to HKLM\SOFTWARE\Techlogic\Productivity; the agent
+    reads them when it has no command line (Group Policy can set the same
+    values under HKLM\SOFTWARE\Policies\Techlogic\Productivity). On upgrade the
+    existing values are kept unless new ones are passed.
+  - Every user: the HKLM Run key starts the agent at sign-in, and the
+    "TechlogicProductivity Logon" task (Users group, at logon, then every
+    minute) runs the watchdog, which starts or restarts the agent. Each user's
+    state lives under their own %LOCALAPPDATA%\TechlogicProductivity.
+  - Upgrade: running agents are closed, files replaced, the task re-registered;
+    agents restart within a minute. Uninstall removes the task and Run key.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Techlogic Productivity" Manufacturer="Techlogic" Version="$(var.ProductVersion)"
+           UpgradeCode="3f6c2a7e-8b1d-4c55-9e0a-5d7b2c1e9f43" Scope="perMachine" Compressed="yes">
+    <SummaryInformation Description="Techlogic Productivity agent (per-machine)" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Techlogic Productivity is already installed." Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Keep values from a previous install unless new ones are passed. -->
+    <Property Id="SERVER" Secure="yes">
+      <RegistrySearch Id="FindServer" Root="HKLM" Key="SOFTWARE\Techlogic\Productivity" Name="ServerUrl" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="KEY" Secure="yes" Hidden="yes">
+      <RegistrySearch Id="FindKey" Root="HKLM" Key="SOFTWARE\Techlogic\Productivity" Name="EnrollmentKey" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="CLAIM" Secure="yes">
+      <RegistrySearch Id="FindClaim" Root="HKLM" Key="SOFTWARE\Techlogic\Productivity" Name="ClaimCode" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="CMDLINE_SERVER" Value="[SERVER]" Before="AppSearch" Sequence="both" Condition="SERVER" />
+    <SetProperty Id="CMDLINE_KEY" Value="[KEY]" Before="AppSearch" Sequence="both" Condition="KEY" />
+    <SetProperty Id="CMDLINE_CLAIM" Value="[CLAIM]" Before="AppSearch" Sequence="both" Condition="CLAIM" />
+    <SetProperty Id="SERVER" Value="[CMDLINE_SERVER]" After="AppSearch" Sequence="both" Condition="CMDLINE_SERVER" />
+    <SetProperty Id="KEY" Value="[CMDLINE_KEY]" After="AppSearch" Sequence="both" Condition="CMDLINE_KEY" />
+    <SetProperty Id="CLAIM" Value="[CMDLINE_CLAIM]" After="AppSearch" Sequence="both" Condition="CMDLINE_CLAIM" />
+
+    <Launch Condition="Installed OR SERVER" Message="SERVER is required, e.g. msiexec /i TechlogicProductivity.msi SERVER=https://productivity.techlogicservices.co.uk KEY=... /qn" />
+    <Launch Condition="Installed OR KEY" Message="KEY (the company enrolment key from the portal) is required." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="TechlogicDir" Name="Techlogic">
+        <Directory Id="INSTALLFOLDER" Name="Productivity" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="Agent" Directory="INSTALLFOLDER">
+      <Component Id="AgentExe" Bitness="always64">
+        <File Id="ProductivityAgentExe" Source="$(var.AgentExe)" Name="ProductivityAgent.exe" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="TechlogicProductivity" Type="string" Value="&quot;[INSTALLFOLDER]ProductivityAgent.exe&quot;" />
+      </Component>
+      <Component Id="TaskXml" Bitness="always64">
+        <File Id="LogonTaskXml" Source="logon-task.xml" Name="logon-task.xml" KeyPath="yes" />
+      </Component>
+      <Component Id="MachineConfig" Bitness="always64">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Techlogic\Productivity">
+          <RegistryValue Name="ServerUrl" Type="string" Value="[SERVER]" KeyPath="yes" />
+          <RegistryValue Name="EnrollmentKey" Type="string" Value="[KEY]" />
+          <RegistryValue Name="ClaimCode" Type="string" Value="[CLAIM]" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Techlogic Productivity agent">
+      <ComponentGroupRef Id="Agent" />
+    </Feature>
+
+    <!-- Close running agents (all sessions) before files are replaced or removed. -->
+    <util:CloseApplication Id="CloseAgents" Target="ProductivityAgent.exe" CloseMessage="no" TerminateProcess="0" RebootPrompt="no" />
+
+    <!-- Logon task for the Users group (needs admin, which the MSI has). -->
+    <SetProperty Id="RegisterLogonTask" Value="&quot;[System64Folder]schtasks.exe&quot; /Create /TN &quot;TechlogicProductivity Logon&quot; /XML &quot;[INSTALLFOLDER]logon-task.xml&quot; /F" Before="RegisterLogonTask" Sequence="execute" />
+    <CustomAction Id="RegisterLogonTask" DllEntry="WixQuietExec" Execute="deferred" Return="check" Impersonate="no" BinaryRef="Wix4UtilCA_X64" />
+    <SetProperty Id="DeleteLogonTask" Value="&quot;[System64Folder]schtasks.exe&quot; /Delete /TN &quot;TechlogicProductivity Logon&quot; /F" Before="DeleteLogonTask" Sequence="execute" />
+    <CustomAction Id="DeleteLogonTask" DllEntry="WixQuietExec" Execute="deferred" Return="ignore" Impersonate="no" BinaryRef="Wix4UtilCA_X64" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RegisterLogonTask" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="DeleteLogonTask" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

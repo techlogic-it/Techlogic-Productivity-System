@@ -43,3 +43,7 @@ gap-reports/
 # Agent unit test build output
 agent-windows-tests/bin/
 agent-windows-tests/obj/
+
+# F7 MSI build output
+installer/msi/bin/
+installer/msi/obj/
