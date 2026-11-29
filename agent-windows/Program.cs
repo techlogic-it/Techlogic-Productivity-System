@@ -27,6 +27,11 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Per-Monitor V2 DPI awareness for the whole process, before any window
+        // or screen call (B3). Without it, at 125%/150% scaling Windows reports
+        // scaled-down screen sizes and screenshots only cover the top-left part.
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+
         AgentLog.Init();
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             AgentLog.Error(LogCode.Unhandled, $"unhandled exception (terminating: {e.IsTerminating})", e.ExceptionObject as Exception);
@@ -67,6 +72,7 @@ internal static class Program
             AgentLog.Info(LogCode.Policy, $"starting with {(state.LastPolicy is null ? "default" : "last known")} policy: {initial.Describe()}");
 
             AgentLog.Info(LogCode.Startup, $"network: {AgentHttp.DescribeRoute(cfg.ServerUrl)}, user agent {AgentHttp.UserAgent}");
+            AgentLog.Info(LogCode.Startup, $"display: {Capture.DescribeDisplays()}");
 
             var auth = new DeviceAuth(cfg, state);
             if (auth.Mode == DeviceMode.Retired)
@@ -83,7 +89,6 @@ internal static class Program
             var bootstrap = Task.Run(() => ManageConnection(cfg, state, id, policy, auth, cts.Token));
             var backgroundLoop = Task.Run(() => SuperviseBackgroundLoop(agent, policy, cts.Token));
 
-            Application.SetHighDpiMode(HighDpiMode.SystemAware);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (_, e) => AgentLog.Error(LogCode.WorkTrackerFailed, "work-tracker widget error", e.Exception);
             Application.EnableVisualStyles();
@@ -872,6 +877,44 @@ internal static class Capture
     private const int SM_CXVIRTUALSCREEN = 78;
     private const int SM_CYVIRTUALSCREEN = 79;
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] private static extern IntPtr GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] private static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] private static extern int GetAwarenessFromDpiAwarenessContext(IntPtr ctx);
+    private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
+    private static bool _warnedPartialCapture;
+
+    public static string DpiAwareness()
+    {
+        try
+        {
+            var ctx = GetThreadDpiAwarenessContext();
+            if (AreDpiAwarenessContextsEqual(ctx, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return "PerMonitorV2";
+            return GetAwarenessFromDpiAwarenessContext(ctx) switch { 0 => "Unaware", 1 => "SystemAware", 2 => "PerMonitor", var n => $"unknown({n})" };
+        }
+        catch (Exception ex) { return $"unknown ({ex.GetType().Name})"; }
+    }
+
+    // Physical bounds of all monitors (B3). Correct only when the process is
+    // per-monitor DPI aware, which Main guarantees.
+    private static Rectangle MonitorUnion()
+    {
+        var screens = Screen.AllScreens;
+        if (screens.Length == 0) return Rectangle.Empty;
+        var r = screens[0].Bounds;
+        foreach (var sc in screens.Skip(1)) r = Rectangle.Union(r, sc.Bounds);
+        return r;
+    }
+
+    public static string DescribeDisplays()
+    {
+        try
+        {
+            var screens = Screen.AllScreens;
+            var list = string.Join("; ", screens.Select(sc => $"{sc.Bounds.Width}x{sc.Bounds.Height} at {sc.Bounds.X},{sc.Bounds.Y}{(sc.Primary ? " primary" : "")}"));
+            return $"{screens.Length} monitor(s) [{list}], DPI awareness {DpiAwareness()}";
+        }
+        catch (Exception ex) { return $"unknown ({ex.GetType().Name})"; }
+    }
 
     // Captures the full virtual desktop (all monitors), downscaled + JPEG-encoded
     // to keep uploads small. Returns null on any failure (e.g. no desktop session,
@@ -880,11 +923,26 @@ internal static class Capture
     {
         try
         {
+            // Per-monitor aware (B3): the virtual screen is in physical pixels and
+            // covers every monitor at its own scaling, so one copy of it is the
+            // same as capturing each monitor and stitching them.
             var x = GetSystemMetrics(SM_XVIRTUALSCREEN);
             var y = GetSystemMetrics(SM_YVIRTUALSCREEN);
             var w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             var h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             if (w <= 0 || h <= 0) return null;
+            var union = MonitorUnion();
+            if (!union.IsEmpty && (union.Width > w || union.Height > h))
+            {
+                // Should not happen; if it does, capture what the monitors report.
+                if (!_warnedPartialCapture)
+                {
+                    _warnedPartialCapture = true;
+                    AgentLog.Warn(LogCode.ScreenshotCaptureFailed, $"virtual screen {w}x{h} is smaller than the monitors {union.Width}x{union.Height} (DPI awareness {DpiAwareness()}); using monitor bounds");
+                }
+                (x, y, w, h) = (union.X, union.Y, union.Width, union.Height);
+            }
+            AgentLog.Debug(LogCode.Screenshot, $"capturing {w}x{h} at {x},{y}");
 
             using var full = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(full))
