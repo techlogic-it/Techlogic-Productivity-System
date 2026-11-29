@@ -5,6 +5,7 @@ import prisma from '../prisma.js';
 import { sendInviteEmail, sendResetEmail } from '../lib/account-emails.js';
 import { openWhere } from '../lib/not-monitored.js';
 import { buildInstallerBat } from '../lib/installer.js';
+import { ROTATION_GRACE_DAYS } from '../lib/enroll-guard.js';
 import {
   authenticatePortal,
   requirePortalRole,
@@ -102,6 +103,9 @@ async function getOrCreatePrimaryKey(orgId, { rotate = false } = {}) {
     if (primary.keyCipher && decryptEnrollmentKey(primary.keyCipher)) return primary;
   }
 
+  // H2: on rotation the old key is kept, re-enrol only, for 30 days, so
+  // installed PCs keep working while new installs need the new key.
+  const oldForGrace = rotate && primary ? { keyHash: primary.keyHash, defaultGroupId: primary.defaultGroupId, label: primary.label } : null;
   const key = generateEnrollmentKey();
   const data = {
     keyHash: hashEnrollmentKey(key),
@@ -114,6 +118,12 @@ async function getOrCreatePrimaryKey(orgId, { rotate = false } = {}) {
   } else {
     primary = await prisma.enrollmentKey.create({
       data: { organisationId: orgId, label: 'Company key', isPrimary: true, ...data },
+    });
+  }
+  if (oldForGrace) {
+    const until = new Date(Date.now() + ROTATION_GRACE_DAYS * 86400_000);
+    await prisma.enrollmentKey.create({
+      data: { organisationId: orgId, defaultGroupId: oldForGrace.defaultGroupId, keyHash: oldForGrace.keyHash, isPrimary: false, isActive: false, reenrolOnlyUntil: until, label: `${oldForGrace.label} (replaced ${new Date().toISOString().slice(0, 10)}, re-enrol only)` },
     });
   }
   // Enforce "one active key per company": disable any other keys.

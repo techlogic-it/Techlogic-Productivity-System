@@ -134,7 +134,9 @@ if ($downloaded) {
 #      restarts it when frozen. Runs on battery, no time limit issues.
 #    The per-machine MSI (F7) registers a real at-logon task instead.
 Remove-Item -Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\TechlogicProductivity.vbs') -Force -ErrorAction SilentlyContinue
-$agentArgs = "--server $Server --key $Key"
+# H2: the key is not on these command lines. The first start below passes
+# --key once; the agent stores it DPAPI-encrypted (H1) and uses it from then on.
+$agentArgs = "--server $Server"
 Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TechlogicProductivity' -Value ('"' + $Exe + '" ' + $agentArgs)
 $xmlEsc = { param($v) $v -replace '&', '&amp;' -replace '<', '&lt;' -replace '>', '&gt;' }
 $watchdogXml = @"

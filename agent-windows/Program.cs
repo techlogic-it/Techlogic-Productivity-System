@@ -78,6 +78,15 @@ internal static class Program
             AgentLog.Info(LogCode.Identity, $"identity: {id.DisplayName} ({id.LocalAccountKey}) on {id.DeviceName}, device {state.DeviceId ?? "not enrolled"}{(cfg.ClaimCode is null ? "" : ", claim code configured")}");
 
             // The one unrecoverable case: nothing to enrol with. Retrying cannot fix it.
+            // H2: the key is passed once (installer) and kept encrypted in the
+            // state (H1); later starts (sign-in, watchdog) do not carry it.
+            if (!string.IsNullOrEmpty(cfg.EnrollmentKey) && string.IsNullOrEmpty(state.AgentToken) && state.EnrolledKey != cfg.EnrollmentKey)
+            {
+                state.EnrolledKey = cfg.EnrollmentKey;
+                TrySaveState(cfg, state);
+            }
+            if (string.IsNullOrEmpty(cfg.EnrollmentKey) && !string.IsNullOrEmpty(state.EnrolledKey))
+                cfg.UseSavedKey(state.EnrolledKey);
             if (string.IsNullOrEmpty(state.AgentToken) && string.IsNullOrEmpty(cfg.EnrollmentKey))
             {
                 AgentLog.Error(LogCode.ConfigInvalid, "not enrolled and no enrollmentKey provided; reinstall with the company installer");

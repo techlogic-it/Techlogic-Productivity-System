@@ -19,6 +19,9 @@ internal sealed class Config
     private int? _ovSample, _ovUpload, _ovIdle, _ovBatch;
     private bool? _ovTitles;
 
+    // H2: the key saved (encrypted) at first start, used when it is not on the command line.
+    public void UseSavedKey(string key) => EnrollmentKey = key;
+
     public static Config Load(string[] args)
     {
         var cli = ParseArgs(args);
