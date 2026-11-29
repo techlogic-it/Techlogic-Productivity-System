@@ -374,6 +374,19 @@ model InstallReport {
   @@index([organisationId, deviceName])
 }
 
+// One row per background job run (G7), for /readyz (D7) and the Jobs page.
+model JobRun {
+  id         String    @id @default(uuid())
+  name       String
+  startedAt  DateTime
+  finishedAt DateTime?
+  status     String // ok | error
+  result     Json?
+  error      String?
+
+  @@index([name, startedAt])
+}
+
 enum DeviceDisabledReason {
   BY_ADMIN
   PERSON_REMOVED

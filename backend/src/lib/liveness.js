@@ -81,13 +81,11 @@ const listeners = [];
 export function onHealthStateChange(fn) { listeners.push(fn); }
 
 // ── The job ──────────────────────────────────────────────────────────────────
-const LOCK_KEY = 74_002; // pg advisory lock id: one runner across instances (G7)
 
 export async function runLivenessMonitor({ now = new Date() } = {}) {
+  // Runs inside runJob('health') (G7), which guarantees one runner.
   const started = Date.now();
-  const [{ locked }] = await prisma.$queryRaw`SELECT pg_try_advisory_lock(${LOCK_KEY}) AS locked`;
-  if (!locked) return { skipped: true };
-  try {
+  {
     const devices = await prisma.monitoredDevice.findMany({
       where: { organisationId: { not: null } },
       select: {
@@ -162,8 +160,6 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
     const ms = Date.now() - started;
     if (changes.length) console.log(`[liveness] ${devices.length} device(s), ${changes.length} state change(s) in ${ms} ms`);
     return { devices: devices.length, changes: changes.length, ms };
-  } finally {
-    await prisma.$queryRaw`SELECT pg_advisory_unlock(${LOCK_KEY})`;
   }
 }
 
