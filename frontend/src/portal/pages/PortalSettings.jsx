@@ -113,12 +113,22 @@ export default function PortalSettings() {
       const { data } = await portalApi.post(`/monitoring/digests/test?type=${type}${orgId ? `&organisationId=${orgId}` : ''}`);
       const who = (data.recipients || []).join(', ') || 'no one';
       setTestMsg(
-        data.mode === 'resend' ? `Sent a ${type} digest to: ${who}.`
+        data.mode === 'queued' || data.mode === 'resend' ? `Queued a ${type} digest for: ${who}. It should arrive within a minute.`
         : data.mode === 'skipped' ? 'No recipients — add an admin/manager or an extra recipient, then Save.'
         : data.mode === 'error' ? `Email provider error: ${data.error || 'check the server logs'}.`
         : `Email isn't connected yet (rendered to the server log). Would have gone to: ${who}.`,
       );
     } catch (e) { setTestMsg(e.response?.data?.error || 'Could not send test'); }
+  };
+
+  const sendTestEmail = async () => {
+    setTestMsg('Sending…');
+    try {
+      const { data } = await portalApi.post('/monitoring/email/test');
+      setTestMsg(data.mode === 'queued'
+        ? `Test email queued for ${(data.recipients || []).join(', ')}. It should arrive within a minute; check spam if not.`
+        : "Email isn't connected yet (rendered to the server log). Ask Techlogic to set the email key.");
+    } catch (e) { setTestMsg(e.response?.data?.error || 'Could not send test email'); }
   };
 
   // ── App categories ──
@@ -230,6 +240,7 @@ export default function PortalSettings() {
               <button onClick={saveNotifications} className="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm">Save</button>
               <button onClick={() => sendTest('daily')} className="rounded-lg border border-gray-300 hover:bg-gray-50 text-gray-700 px-3 py-2 text-sm">Send test (daily)</button>
               <button onClick={() => sendTest('weekly')} className="rounded-lg border border-gray-300 hover:bg-gray-50 text-gray-700 px-3 py-2 text-sm">Send test (weekly)</button>
+              <button onClick={sendTestEmail} className="rounded-lg border border-gray-300 hover:bg-gray-50 text-gray-700 px-3 py-2 text-sm">Send test email</button>
             </div>
             {testMsg && <p className="text-xs text-gray-500 mt-2">{testMsg}</p>}
           </Card>
