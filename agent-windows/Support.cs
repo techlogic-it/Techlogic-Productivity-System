@@ -104,6 +104,9 @@ internal sealed class AgentState
     public string? AgentToken { get; set; }
     public string? EnrolledKey { get; set; } // the company key this device enrolled with
     public bool Claimed { get; set; }
+    // Last policy received from the server, so a PC that starts offline runs
+    // with the company's real settings instead of defaults (A1).
+    public Policy? LastPolicy { get; set; }
 
     public static AgentState Load(string path)
     {
@@ -138,6 +141,9 @@ internal sealed class Policy
     public bool WorkTrackerEnabled { get; set; }
     // Server switch for Debug-level logging on this company's agents (I1).
     public bool DebugLogging { get; set; }
+
+    public string Describe() =>
+        $"sample {SampleIntervalSec}s, upload {UploadIntervalSec}s, idle {IdleThresholdSec}s, titles {CollectWindowTitles}, screenshots {CollectScreenshots}, work tracker {WorkTrackerEnabled}";
 
     public static Policy Default() => new()
     {
