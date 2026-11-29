@@ -171,10 +171,12 @@ internal static class LogCode
     public const string State = "STATE";
     public const string StateWriteFailed = "STATE_WRITE_FAILED";
     public const string SpoolCorrupt = "SPOOL_CORRUPT";
+    public const string SpoolLocked = "SPOOL_LOCKED";
     public const string ScreenshotCaptureFailed = "SCREENSHOT_CAPTURE_FAILED";
     public const string ScreenshotUploadFailed = "SCREENSHOT_UPLOAD_FAILED";
     public const string WorkTrackerFailed = "WORKTRACKER_FAILED";
     public const string LoopError = "LOOP_ERROR";
+    public const string LoopRestarted = "LOOP_RESTARTED";
     public const string Unhandled = "UNHANDLED";
     public const string Fatal = "FATAL";
 }
