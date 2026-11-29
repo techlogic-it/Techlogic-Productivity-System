@@ -35,3 +35,13 @@ Recommended (open decision in the plan): a dedicated subdomain `alerts.techlogic
 
 - Portal, Settings, **Send test email**: arrives within a minute. In the received message, the headers should show `spf=pass` and `dkim=pass`.
 - Failed emails: `SELECT subject, attempts, "lastError" FROM "EmailOutbox" WHERE status = 'FAILED' ORDER BY "createdAt" DESC;`
+
+## Alert recipients (E2)
+
+| Variable | Used for |
+|---|---|
+| `TECHLOGIC_SUPPORT_EMAIL` | Techlogic support copy of AGENT_SILENT, AGENT_NEVER_REPORTED, STORAGE_FAILURE, AGENT_OUTDATED, COMPANY_COVERAGE_LOW; also the support address shown in emails (`SUPPORT_EMAIL` overrides that) |
+| `TECHLOGIC_ACCOUNTS_EMAIL` | Account owner copy of SEAT_LIMIT_NEAR and SEAT_LIMIT_REACHED |
+| `TECHLOGIC_ONCALL_EMAIL` | PLATFORM_INCIDENT (falls back to the support address) |
+
+Company admins (active ORG_ADMIN portal users) get the company's alerts. Companies can turn rules off, change thresholds and add extra recipients through `GET/PUT /api/portal/monitoring/alert-rules`; PLATFORM_INCIDENT cannot be changed.
