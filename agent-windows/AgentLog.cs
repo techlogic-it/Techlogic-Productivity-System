@@ -189,6 +189,8 @@ internal static class LogCode
     public const string NotMonitored = "NOT_MONITORED";
     public const string Watchdog = "WATCHDOG";
     public const string Diagnostics = "DIAGNOSTICS"; // I4: remote bundle upload
+    public const string Update = "UPDATE"; // F5: download, swap, confirm, roll back
+    public const string UpdateRefused = "UPDATE_REFUSED"; // F5: hash or signature check failed
     public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";

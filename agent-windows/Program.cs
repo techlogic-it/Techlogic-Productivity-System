@@ -24,6 +24,9 @@ internal static class Program
     // WinForms' message loop (Application.Run) owns the main STA thread in
     // both modes, so the work-tracker widget can appear later when a policy
     // that enables it arrives (AgentAppContext).
+    // F5: ends Application.Run from any thread (normal shutdown and flush follow).
+    public static Action RequestExit { get; private set; } = () => { };
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -50,6 +53,11 @@ internal static class Program
         if (args.Any(x => x.Equals("--retire", StringComparison.OrdinalIgnoreCase)))
             return RetireDevice(args);
 
+        // F5: the previous exe watching a fresh update; rolls back if the new
+        // version never confirms a heartbeat.
+        if (args.Any(x => x.Equals("--update-guard", StringComparison.OrdinalIgnoreCase)))
+            return Updater.RunGuard(args);
+
         // I3: ZIP of logs, diagnose report and redacted state on the desktop.
         if (args.Any(x => x.Equals("--bundle", StringComparison.OrdinalIgnoreCase)))
             return SupportBundle.Run(args);
@@ -63,7 +71,8 @@ internal static class Program
         // One agent per user session (A4). "Local\" scopes the mutex to this
         // session, so fast user switching still gets one agent per user. Two
         // copies would upload the same activity twice and fight over the spool.
-        using var instance = SingleInstance.TryAcquire(args.Contains("--once"));
+        // F5: right after an update the previous agent may still be flushing.
+        using var instance = SingleInstance.TryAcquire(args.Contains("--once"), args.Contains("--after-update") ? TimeSpan.FromSeconds(60) : TimeSpan.Zero);
         if (instance is null)
         {
             AgentLog.Info(LogCode.AlreadyRunning, "another agent is already running in this session, exiting");
@@ -164,6 +173,7 @@ internal static class Program
             using (var context = new AgentAppContext(cfg, state, id, policy, agent, args))
             {
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; context.ExitThread(); };
+                RequestExit = context.ExitFromAnyThread; // F5: restart into an update
                 AgentLog.Info(LogCode.Startup, "running: capture started, enrolment and policy continue in the background");
                 Application.Run(context);
             }
@@ -174,6 +184,7 @@ internal static class Program
             backgroundLoop.GetAwaiter().GetResult();
             try { bootstrap.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
             AgentLog.Info(LogCode.Shutdown, "agent stopped");
+            Updater.LaunchIfPending(args); // F5
             return 0;
         }
         catch (Exception ex)
@@ -592,12 +603,12 @@ internal sealed class SingleInstance : IDisposable
 
     // Returns null if another agent in this session holds the mutex. --once
     // (diagnostics) uses a separate name so support can run it beside a live agent.
-    public static SingleInstance? TryAcquire(bool diagnostic)
+    public static SingleInstance? TryAcquire(bool diagnostic, TimeSpan wait = default)
     {
         var m = new Mutex(false, diagnostic ? MutexName + ".Once" : MutexName);
         try
         {
-            if (m.WaitOne(TimeSpan.Zero)) return new SingleInstance(m);
+            if (m.WaitOne(wait)) return new SingleInstance(m);
         }
         catch (AbandonedMutexException)
         {
@@ -693,6 +704,12 @@ internal sealed class AgentAppContext : ApplicationContext
     }
 
     private bool _closingWidget;
+
+    // F5: called from the heartbeat thread when an update is ready.
+    public void ExitFromAnyThread()
+    {
+        try { _ui.BeginInvoke(ExitThread); } catch { /* already closing */ }
+    }
 
     // A12: the tray icon reopens the widget the user closed (it was only
     // hidden, so running tasks are intact), or creates it if it never opened.

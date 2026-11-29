@@ -11,6 +11,8 @@ import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStor
 import { effectiveScreenshotsEnabled, getMonitoringSettings } from '../lib/monitoring-rollup.js';
 import { titlesEnabled } from '../lib/privacy.js';
 import { pendingRequest, storeBundle } from '../lib/diagnostics.js';
+import { chooseOffer } from '../lib/agent-updates.js';
+import { cachedReleases, recordUpdateReports } from '../lib/release-store.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
@@ -303,13 +305,17 @@ router.post('/heartbeat', authenticateAgentAllowDisabled, rlHeartbeat, asyncHand
   }
   await Promise.all(writes);
 
+  // F5: an agent reporting a rolled-back or refused update.
+  if (req.body?.updateRolledBack || req.body?.updateRefused) {
+    await recordUpdateReports(device, req.body).catch((e) => console.error(`[updates] could not record a report: ${e.message}`));
+  }
   const current = device.status === 'ACTIVE' ? policyVersion(await policyForDevice(device)) : null;
   res.json({
     status: device.status,
     policyVersion: current,
     refreshPolicy: !!current && !!h.policyVersion && h.policyVersion !== current,
     uploadDiagnostics: !!(await pendingRequest(device.id)), // I4
-    updateAvailable: null, // F5
+    updateAvailable: current ? chooseOffer({ device, agentVersion: h.agentVersion, releases: await cachedReleases() }) : null, // F5
   });
 }));
 

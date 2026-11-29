@@ -82,6 +82,7 @@ export default function PortalLayout({ children }) {
           {isAtLeast(user?.role, 'ORG_ADMIN') && <NavItem to="/portal/settings">Settings</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && !isAtLeast(user?.role, 'PROVIDER_VIEWER') && <NavItem to="/portal/notifications">Notifications</NavItem>}
           {user?.role === 'PROVIDER_ADMIN' && <NavItem to="/portal/provider-users">Provider users</NavItem>}
+          {user?.role === 'PROVIDER_ADMIN' && <NavItem to="/portal/releases">Agent releases</NavItem>}
           {isAtLeast(user?.role, 'PROVIDER_VIEWER') && <NavItem to="/portal/email-log">Email log</NavItem>}
         </nav>
         <div className="p-3 border-t border-gray-800">

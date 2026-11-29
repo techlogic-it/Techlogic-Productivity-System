@@ -104,6 +104,8 @@ All network codes mean the agent is still recording; activity is spooled and upl
 | `CONNECTION_FAILED` | Connection refused or dropped | Firewall blocking outbound 443; VPN; server down | Browse to the backend URL from the PC | Customer IT: allow outbound 443 to the backend host | Reachable in a browser but the agent fails |
 | `TIMEOUT` | No answer within 30 s (60 s for uploads) | Slow link; proxy holding connections; server overloaded | Repeats or one-off? | One-off: none. Repeats: as for `CONNECTION_FAILED` | Many customers at once |
 | `RATE_LIMITED` | The server answered HTTP 429; the agent sends nothing until the time in `Retry-After` (60 s if none, at most 1 h). Events stay on disk | Many PCs behind one IP (H4 rate limits), or a retry storm after an outage | One-off: none, it recovers by itself. Check `RL_*` env values against the site size | Raise the limit for that customer's IP range if a large site hits it daily | Many customers at once (limit set too low) |
+| `UPDATE` | Agent auto-update (F5): download, install, confirm, or a rollback by the update guard | A new release reached this PC | Normal unless it says "rolled back" | Rolled back: request diagnostics, check the release on Agent releases (it pauses itself after rollbacks) | Several PCs rolled back the same version |
+| `UPDATE_REFUSED` | A downloaded update failed the SHA-256 or signature check and was not installed | Proxy or antivirus altering downloads; a wrong hash registered; unsigned build | The reason in the log line | Hash mismatch on one PC: proxy/AV. On many: re-check the registered hash | Many PCs, or "not Techlogic" signer |
 | `NETWORK_ERROR` | Other network failure | Rare | Message shows the underlying error | Send the log | Always |
 
 ### Local files
