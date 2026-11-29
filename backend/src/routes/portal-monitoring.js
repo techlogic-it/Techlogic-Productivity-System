@@ -23,6 +23,37 @@ import { sendDigest, emailConfigured } from '../lib/digests.js';
 import { sendEmail } from '../lib/email.js';
 import { DEFAULT_RULES, rulesFor } from '../lib/alerts.js';
 import { acknowledgeAlert } from '../lib/alert-lifecycle.js';
+import { stateMessage, errorMessage } from '../lib/health-messages.js';
+import { isOutdated, CURRENT_AGENT_VERSION } from '../lib/gap-report.js';
+
+// D5: states that need someone to act.
+const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
+const HEALTH_SELECT = {
+  healthState: true, healthStateSince: true, lastHeartbeatAt: true, lastUploadAt: true, spoolCount: true,
+  spoolOldestAt: true, lastErrorType: true, lastErrorMessage: true, lastErrorAt: true, processRestarts: true,
+  sessionState: true, clockSkewSec: true, reportedState: true,
+};
+function healthView(h, device) {
+  const state = h?.healthState || (device.status === 'ACTIVE' ? null : device.status);
+  const msg = state ? stateMessage(state) : null;
+  return {
+    state,
+    since: h?.healthStateSince ?? null,
+    label: msg?.text ?? 'Not checked yet',
+    action: msg?.action ?? null,
+    needsAttention: ATTENTION_STATES.has(state),
+    lastHeartbeatAt: h?.lastHeartbeatAt ?? null,
+    lastUploadAt: h?.lastUploadAt ?? null,
+    spoolCount: h?.spoolCount ?? 0,
+    spoolOldestAt: h?.spoolOldestAt ?? null,
+    lastErrorType: h?.lastErrorType ?? null,
+    lastErrorAt: h?.lastErrorAt ?? null,
+    lastError: errorMessage(h?.lastErrorType),
+    restarts: h?.processRestarts ?? 0,
+    sessionState: h?.sessionState ?? null,
+    outdated: device.agentVersion ? isOutdated(device.agentVersion) : false,
+  };
+}
 import { signedScreenshotUrls, screenshotsAvailableFor, storageStatusFor } from '../lib/screenshots.js';
 
 const router = Router();
@@ -470,14 +501,68 @@ router.get(
         organisation: { select: { id: true, name: true } },
         employees: { select: { id: true, displayName: true, upn: true, isActive: true }, orderBy: { updatedAt: 'desc' } },
         owner: { select: { id: true, displayName: true, upn: true } },
+        health: { select: HEALTH_SELECT },
       },
     });
     const out = devices.map((d) => {
-      const { employees, owner, agentTokenHash, ...rest } = d; // never send token material to the browser
+      const { employees, owner, agentTokenHash, health, ...rest } = d; // never send token material to the browser
       const users = employees.map((e) => ({ id: e.id, name: e.displayName || e.upn || 'Unnamed', isActive: e.isActive }));
-      return { ...rest, users, primaryEmployee: employees[0] || null, owner: owner ? { id: owner.id, name: owner.displayName || owner.upn || 'Unnamed' } : null };
+      return { ...rest, users, primaryEmployee: employees[0] || null, owner: owner ? { id: owner.id, name: owner.displayName || owner.upn || 'Unnamed' } : null, health: healthView(health, d) };
     });
     res.json(out);
+  }),
+);
+
+// D5: counts for the nav badge and the "Needs attention" filter.
+router.get(
+  '/health/summary',
+  asyncHandler(async (req, res) => {
+    const orgPick = providerOrgScope(req);
+    const rows = await prisma.monitoredDevice.findMany({
+      where: { ...deviceWhere(req.portalUser), ...(orgPick ? { organisationId: orgPick } : {}), status: 'ACTIVE' },
+      select: { health: { select: { healthState: true } } },
+    });
+    const byState = {};
+    for (const r of rows) { const s = r.health?.healthState || 'UNKNOWN'; byState[s] = (byState[s] || 0) + 1; }
+    const needsAttention = Object.entries(byState).filter(([s]) => ATTENTION_STATES.has(s)).reduce((n, [, c]) => n + c, 0);
+    res.json({ needsAttention, byState, currentAgentVersion: CURRENT_AGENT_VERSION });
+  }),
+);
+
+// D5: one device's health and the last 30 days of history.
+router.get(
+  '/devices/:id/health',
+  asyncHandler(async (req, res) => {
+    const device = await prisma.monitoredDevice.findFirst({
+      where: { id: req.params.id, ...deviceWhere(req.portalUser) },
+      select: { id: true, deviceName: true, status: true, agentVersion: true, lastSeenAt: true, health: { select: { ...HEALTH_SELECT, lastErrorMessage: true, osVersion: true, uptimeSec: true, proxyDetected: true } } },
+    });
+    if (!device) return res.status(404).json({ error: 'Device not found in your scope' });
+    const events = await prisma.deviceHealthEvent.findMany({
+      where: { deviceId: device.id, at: { gte: new Date(Date.now() - 30 * 86400_000) } },
+      orderBy: { at: 'desc' },
+      take: 300,
+    });
+    res.json({
+      device: { id: device.id, deviceName: device.deviceName, agentVersion: device.agentVersion, lastSeenAt: device.lastSeenAt },
+      health: { ...healthView(device.health, device), lastErrorMessage: device.health?.lastErrorMessage ?? null, osVersion: device.health?.osVersion ?? null, proxyDetected: device.health?.proxyDetected ?? false },
+      history: events.map((e) => ({
+        at: e.at, source: e.source, state: e.state,
+        label: e.source === 'monitor' ? stateMessage(e.state).text : (e.detail?.lastErrorType ? errorMessage(e.detail.lastErrorType)?.text : `Agent reported ${e.state.toLowerCase()}${e.detail?.sessionState ? `, ${e.detail.sessionState}` : ''}`),
+      })),
+    });
+  }),
+);
+
+// D5: health of a person's PC(s), for the banner on their page.
+router.get(
+  '/employees/:id/device-health',
+  asyncHandler(async (req, res) => {
+    const emp = await prisma.monitoredEmployee.findFirst({ where: { id: req.params.id, ...scopeFor(req.portalUser) }, select: { primaryDeviceId: true } });
+    if (!emp) return res.status(404).json({ error: 'Employee not found in your scope' });
+    if (!emp.primaryDeviceId) return res.json(null);
+    const d = await prisma.monitoredDevice.findUnique({ where: { id: emp.primaryDeviceId }, select: { id: true, deviceName: true, status: true, agentVersion: true, health: { select: HEALTH_SELECT } } });
+    res.json(d ? { id: d.id, deviceName: d.deviceName, ...healthView(d.health, d) } : null);
   }),
 );
 

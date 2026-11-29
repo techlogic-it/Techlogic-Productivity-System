@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { HealthBadge, DeviceHealthDrawer } from '../components/DeviceHealth';
 import portalApi from '../portalApi';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
 
@@ -22,6 +23,7 @@ const fmtSeen = (s) => {
 };
 
 export default function PortalDevices() {
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = usePortalAuth();
   const isProvider = isProviderRole(user.role);
@@ -33,6 +35,9 @@ export default function PortalDevices() {
   const [companyId, setCompanyId] = useState('');
   const [search, setSearch] = useState('');
   const [showRetired, setShowRetired] = useState(false);
+  // D5: 'Needs attention' filter (also from the nav badge and alert emails) and the health drawer.
+  const [attentionOnly, setAttentionOnly] = useState(searchParams.get('filter') === 'attention');
+  const [drawerId, setDrawerId] = useState(searchParams.get('device') || null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -106,8 +111,10 @@ export default function PortalDevices() {
   const q = search.trim().toLowerCase();
   const visible = devices
     .filter((d) => (showRetired ? true : d.status !== 'DISABLED'))
+    .filter((d) => !attentionOnly || d.health?.needsAttention)
     .filter((d) => !q || [d.deviceName, d.organisation?.name, ...(d.users || []).map((u) => u.name)].some((v) => (v || '').toLowerCase().includes(q)));
   const retiredCount = devices.filter((d) => d.status === 'DISABLED').length;
+  const attentionCount = devices.filter((d) => d.health?.needsAttention).length;
 
   return (
     <div className="max-w-6xl">
@@ -121,6 +128,9 @@ export default function PortalDevices() {
               {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           )}
+          <label className={`flex items-center gap-2 cursor-pointer ${attentionCount ? 'text-red-700 font-medium' : 'text-gray-600'}`}>
+            <input type="checkbox" checked={attentionOnly} onChange={(e) => setAttentionOnly(e.target.checked)} /> Needs attention ({attentionCount})
+          </label>
           {retiredCount > 0 && (
             <label className="flex items-center gap-2 text-gray-600 cursor-pointer">
               <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} /> Show retired ({retiredCount})
@@ -147,8 +157,10 @@ export default function PortalDevices() {
                   {isProvider && <th className="text-left font-medium px-4 py-2">Company</th>}
                   <th className="text-left font-medium px-4 py-2">User(s)</th>
                   <th className="text-left font-medium px-4 py-2">Owner</th>
-                  <th className="text-left font-medium px-4 py-2">Status</th>
+                  <th className="text-left font-medium px-4 py-2">Health</th>
                   <th className="text-left font-medium px-4 py-2">Last seen</th>
+                  <th className="text-left font-medium px-4 py-2">Last upload</th>
+                  <th className="text-left font-medium px-4 py-2">Problem</th>
                   <th className="text-left font-medium px-4 py-2">Agent</th>
                   <th className="px-4 py-2"></th>
                 </tr>
@@ -156,7 +168,9 @@ export default function PortalDevices() {
               <tbody>
                 {visible.map((d) => (
                   <tr key={d.id} className={`border-t border-gray-100 ${d.status !== 'ACTIVE' ? 'opacity-60' : ''}`}>
-                    <td className="px-4 py-2 font-medium text-gray-800">{d.deviceName}</td>
+                    <td className="px-4 py-2 font-medium text-gray-800">
+                      <button onClick={() => setDrawerId(d.id)} className="hover:underline text-left" title="Health and history">{d.deviceName}</button>
+                    </td>
                     {isProvider && <td className="px-4 py-2 text-gray-600">{d.organisation?.name || '—'}</td>}
                     <td className="px-4 py-2">
                       <div className="flex flex-wrap gap-1">
@@ -177,9 +191,23 @@ export default function PortalDevices() {
                           </select>
                         )}
                     </td>
-                    <td className="px-4 py-2"><span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[d.status] || 'bg-gray-100'}`}>{(d.status || '').toLowerCase()}</span></td>
-                    <td className="px-4 py-2 text-gray-500 whitespace-nowrap">{fmtSeen(d.lastSeenAt)}</td>
-                    <td className="px-4 py-2 text-gray-400 text-xs">{d.agentVersion || '—'}</td>
+                    <td className="px-4 py-2">
+                      {d.status === 'ACTIVE'
+                        ? <button onClick={() => setDrawerId(d.id)}><HealthBadge health={d.health} /></button>
+                        : <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[d.status] || 'bg-gray-100'}`}>{(d.status || '').toLowerCase()}</span>}
+                    </td>
+                    <td className="px-4 py-2 text-gray-500 whitespace-nowrap">{fmtSeen(d.health?.lastHeartbeatAt && (!d.lastSeenAt || new Date(d.health.lastHeartbeatAt) > new Date(d.lastSeenAt)) ? d.health.lastHeartbeatAt : d.lastSeenAt)}</td>
+                    <td className="px-4 py-2 text-gray-500 whitespace-nowrap">
+                      {fmtSeen(d.health?.lastUploadAt)}
+                      {d.health?.spoolCount > 0 && <span className="ml-1 text-xs text-amber-700" title="Events waiting on the PC">({d.health.spoolCount} waiting)</span>}
+                    </td>
+                    <td className="px-4 py-2 text-xs text-gray-600 max-w-[220px]">
+                      {d.health?.needsAttention && d.health?.lastError
+                        ? <span title={d.health.lastError.action}>{d.health.lastError.text}</span>
+                        : d.health?.needsAttention ? <span>{d.health.label}</span> : <span className="text-gray-300">—</span>}
+                      {d.health?.restarts > 0 && <div className="text-gray-400">{d.health.restarts} restart{d.health.restarts === 1 ? '' : 's'}</div>}
+                    </td>
+                    <td className={`px-4 py-2 text-xs ${d.health?.outdated ? 'text-red-600 font-medium' : 'text-gray-400'}`} title={d.health?.outdated ? 'Older than the current agent: run the latest installer' : ''}>{d.agentVersion || '—'}</td>
                     <td className="px-4 py-2 text-right whitespace-nowrap">
                       {!isReadOnly && (
                         <>
@@ -202,6 +230,7 @@ export default function PortalDevices() {
           </div>
         )}
       </div>
+      <DeviceHealthDrawer deviceId={drawerId} onClose={() => setDrawerId(null)} />
     </div>
   );
 }
