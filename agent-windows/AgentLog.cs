@@ -188,6 +188,7 @@ internal static class LogCode
     public const string Heartbeat = "HEARTBEAT";
     public const string NotMonitored = "NOT_MONITORED";
     public const string Watchdog = "WATCHDOG";
+    public const string Diagnostics = "DIAGNOSTICS"; // I4: remote bundle upload
     public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";

@@ -76,9 +76,39 @@ internal sealed class Heartbeat
                 AgentLog.Info(LogCode.Policy, "server says the policy changed, refreshing now");
                 _auth.RequestRefresh();
             }
+            if (root.TryGetProperty("uploadDiagnostics", out var ud) && ud.ValueKind == JsonValueKind.True
+                && Interlocked.CompareExchange(ref _uploadingDiagnostics, 1, 0) == 0)
+                _ = Task.Run(UploadDiagnostics); // I4: off the heartbeat path
             AgentLog.Debug(LogCode.Heartbeat, "heartbeat sent");
         }
         catch (Exception ex) { Failed(null, ex); }
+    }
+
+    private int _uploadingDiagnostics;
+
+    // I4: build the redacted support bundle (I3) and upload it once.
+    private async Task UploadDiagnostics()
+    {
+        string? path = null;
+        try
+        {
+            AgentLog.Info(LogCode.Diagnostics, "support requested diagnostics, building the bundle");
+            var dir = Path.Combine(Path.GetTempPath(), "TechlogicProductivity-diag");
+            path = SupportBundle.Create(Environment.GetCommandLineArgs().Skip(1).ToArray(), dir);
+            var bytes = await File.ReadAllBytesAsync(path);
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/diagnostics") { Content = new ByteArrayContent(bytes) };
+            req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/zip");
+            req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
+            using var res = await AgentHttp.SendAsync(req, AgentHttp.UploadTimeout);
+            if (res.IsSuccessStatusCode) AgentLog.Info(LogCode.Diagnostics, $"diagnostics uploaded ({bytes.Length / 1024} KB)");
+            else AgentLog.Warn(LogCode.Diagnostics, $"diagnostics upload returned HTTP {(int)res.StatusCode}: {AgentLog.Truncate(await res.Content.ReadAsStringAsync())}");
+        }
+        catch (Exception ex) { AgentLog.Warn(LogCode.For(ex, LogCode.Diagnostics), "diagnostics upload failed; support can request it again", ex); }
+        finally
+        {
+            if (path is not null) try { File.Delete(path); } catch { /* temp file */ }
+            Interlocked.Exchange(ref _uploadingDiagnostics, 0);
+        }
     }
 
     private void Failed(string? what, Exception? ex)

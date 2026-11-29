@@ -29,6 +29,7 @@ const fmt = (d) => (d ? new Date(d).toLocaleString('en-GB', { day: 'numeric', mo
 export function DeviceHealthDrawer({ deviceId, onClose }) {
   const { user } = usePortalAuth();
   const canSnooze = ['ORG_ADMIN', 'MANAGER', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user?.role); // D9
+  const canDiagnose = ['ORG_ADMIN', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user?.role); // I4
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -76,6 +77,7 @@ export function DeviceHealthDrawer({ deviceId, onClose }) {
                 <div className="text-xs text-amber-700 mt-1 font-mono">{h.lastErrorType}</div>
               </div>
             )}
+            {canDiagnose && <Diagnostics deviceId={deviceId} />}
             <div className="text-sm font-semibold text-gray-700 mb-2">Last 30 days</div>
             {data.history.length === 0 ? <div className="text-sm text-gray-400">No changes recorded.</div> : (
               <ul className="space-y-1 text-sm">
@@ -90,6 +92,56 @@ export function DeviceHealthDrawer({ deviceId, onClose }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// I4: request a diagnostics bundle; the PC uploads it on its next heartbeat
+// (within about 5 minutes if it is on). Polls while a request is open.
+function Diagnostics({ deviceId }) {
+  const [rows, setRows] = useState([]);
+  const [msg, setMsg] = useState('');
+  const load = () => portalApi.get(`/monitoring/devices/${deviceId}/diagnostics`).then((r) => setRows(r.data || [])).catch(() => {});
+  useEffect(() => { load(); }, [deviceId]);
+  const waiting = rows.some((r) => r.status === 'REQUESTED');
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const t = setInterval(load, 20_000);
+    return () => clearInterval(t);
+  }, [waiting, deviceId]);
+  const request = async () => {
+    setMsg('');
+    try { await portalApi.post(`/monitoring/devices/${deviceId}/diagnostics`); setMsg('Requested. The PC uploads it at its next check-in (about 5 minutes if it is on).'); load(); }
+    catch (e) { setMsg(e.response?.data?.error || 'Could not request diagnostics'); }
+  };
+  const download = async (b) => {
+    const r = await portalApi.get(`/monitoring/diagnostics/${b.id}/download`, { responseType: 'blob' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(r.data);
+    a.download = `diagnostics-${b.id.slice(0, 8)}.zip`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  return (
+    <div className="mb-4 rounded-lg border border-gray-200 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-gray-700">Diagnostics</div>
+        <button onClick={request} disabled={waiting} className="rounded-lg bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-white px-3 py-1 text-xs">
+          {waiting ? 'Waiting for the PC…' : 'Request diagnostics'}
+        </button>
+      </div>
+      <p className="text-xs text-gray-500 mt-1">Logs, connection checks and settings from the PC. No activity data, window titles or screenshots. Kept 14 days.</p>
+      {msg && <p className="text-xs text-teal-800 mt-1">{msg}</p>}
+      {rows.filter((r) => r.status === 'UPLOADED').length > 0 && (
+        <ul className="mt-2 space-y-1 text-sm">
+          {rows.filter((r) => r.status === 'UPLOADED').map((b) => (
+            <li key={b.id} className="flex items-center justify-between gap-2">
+              <span className="text-gray-600">{fmt(b.uploadedAt)} ({Math.max(1, Math.round((b.sizeBytes || 0) / 1024))} KB)</span>
+              <button onClick={() => download(b)} className="text-xs text-teal-700 hover:underline">Download</button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

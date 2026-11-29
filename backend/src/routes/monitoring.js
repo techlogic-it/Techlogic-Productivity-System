@@ -10,6 +10,7 @@ import { hashEnrollmentKey } from '../lib/enrollment.js';
 import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStorageHealth } from '../lib/screenshots.js';
 import { effectiveScreenshotsEnabled, getMonitoringSettings } from '../lib/monitoring-rollup.js';
 import { titlesEnabled } from '../lib/privacy.js';
+import { pendingRequest, storeBundle } from '../lib/diagnostics.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
@@ -307,7 +308,7 @@ router.post('/heartbeat', authenticateAgentAllowDisabled, rlHeartbeat, asyncHand
     status: device.status,
     policyVersion: current,
     refreshPolicy: !!current && !!h.policyVersion && h.policyVersion !== current,
-    uploadDiagnostics: false, // I4
+    uploadDiagnostics: !!(await pendingRequest(device.id)), // I4
     updateAvailable: null, // F5
   });
 }));
@@ -553,6 +554,15 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
 // with a stale/cached policy shouldn't be able to push images into the void, or
 // into a company that's since turned the feature back off.
 // Body: { employee: { localAccountKey, displayName }, capturedAt, imageBase64 }
+// POST /api/monitoring/diagnostics (I4): the agent's redacted support bundle
+// (a ZIP, raw body), only when one was requested from the portal.
+router.post('/diagnostics', express.raw({ type: () => true, limit: '11mb' }), authenticateAgentAllowDisabled, asyncHandler(async (req, res) => {
+  const r = await storeBundle(req.device.id, Buffer.isBuffer(req.body) ? req.body : null);
+  if (!r.ok) return res.status(r.status).json({ error: r.error });
+  console.info(`[diagnostics] device ${req.device.id}: bundle stored (${req.body.length} bytes)`);
+  res.status(201).json({ id: r.id });
+}));
+
 router.post('/screenshot', express.json({ limit: '6mb' }), authenticateAgent, rlScreenshot, asyncHandler(async (req, res) => {
   const device = req.device;
   if (!device.organisationId) return res.status(403).json({ error: 'Screenshots are a product-build feature' });

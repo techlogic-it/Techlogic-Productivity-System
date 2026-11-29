@@ -70,6 +70,7 @@ export const JOB_SCHEDULE = {
   rollup: 5 * 60_000,
   retention: 24 * 3600_000,
   'screenshot-retention': 24 * 3600_000,
+  'diagnostics-retention': 24 * 3600_000,
   digests: 15 * 60_000,
   health: 5 * 60_000,
   'email-outbox': 30_000,
