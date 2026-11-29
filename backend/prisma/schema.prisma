@@ -277,6 +277,25 @@ model DeviceHealth {
   @@index([healthState])
 }
 
+// I4: a diagnostics bundle requested from the portal and uploaded by the
+// agent on its next heartbeat. Kept 14 days. Holds logs, the diagnose report
+// and redacted state only (no activity data, titles, screenshots or secrets).
+model DiagnosticBundle {
+  id             String    @id @default(uuid())
+  deviceId       String
+  organisationId String?
+  requestedById  String? // PortalUser id
+  requestedAt    DateTime  @default(now())
+  status         String    @default("REQUESTED") // REQUESTED | UPLOADED
+  uploadedAt     DateTime?
+  sizeBytes      Int?
+  data           Bytes?
+  expiresAt      DateTime?
+
+  @@index([deviceId, requestedAt])
+  @@index([status, expiresAt])
+}
+
 // Health history: a row only when something changes (D1 agent reports, D2
 // monitor state changes), so it stays small.
 model DeviceHealthEvent {

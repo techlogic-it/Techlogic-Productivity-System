@@ -3,6 +3,7 @@ import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
 import { buildSubjectAccessExport } from '../lib/subject-access.js';
+import { requestBundle } from '../lib/diagnostics.js';
 import prisma from '../prisma.js';
 import { markOrgDirtyOnSuccess } from '../lib/rollup-queue.js';
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA } from '../lib/employee-status.js';
@@ -630,6 +631,54 @@ router.get(
         label: e.source === 'monitor' ? stateMessage(e.state).text : (e.detail?.lastErrorType ? errorMessage(e.detail.lastErrorType)?.text : `Agent reported ${e.state.toLowerCase()}${e.detail?.sessionState ? `, ${e.detail.sessionState}` : ''}`),
       })),
     });
+  }),
+);
+
+// I4: remote diagnostics. Request (company admin, provider admin/support),
+// list on the drawer, download (logged).
+const DIAG_ROLES = new Set(['ORG_ADMIN', 'PROVIDER_SUPPORT', 'PROVIDER_ADMIN']);
+const canDiagnose = (u) => DIAG_ROLES.has(u.role);
+
+router.post(
+  '/devices/:id/diagnostics',
+  asyncHandler(async (req, res) => {
+    if (!canDiagnose(req.portalUser)) return res.status(403).json({ error: 'Insufficient permissions' });
+    const device = await prisma.monitoredDevice.findFirst({ where: { id: req.params.id, ...deviceWhere(req.portalUser) }, select: { id: true, organisationId: true } });
+    if (!device) return res.status(404).json({ error: 'Device not found in your scope' });
+    const r = await requestBundle({ device, portalUserId: req.portalUser.id });
+    await logAccess(req.portalUser, 'REQUEST_DIAGNOSTICS', { organisationId: device.organisationId, meta: { deviceId: device.id, bundleId: r.id } });
+    res.status(r.alreadyRequested ? 200 : 201).json(r);
+  }),
+);
+
+router.get(
+  '/devices/:id/diagnostics',
+  asyncHandler(async (req, res) => {
+    if (!canDiagnose(req.portalUser)) return res.json([]);
+    const device = await prisma.monitoredDevice.findFirst({ where: { id: req.params.id, ...deviceWhere(req.portalUser) }, select: { id: true } });
+    if (!device) return res.status(404).json({ error: 'Device not found in your scope' });
+    res.json(await prisma.diagnosticBundle.findMany({
+      where: { deviceId: device.id },
+      orderBy: { requestedAt: 'desc' },
+      take: 10,
+      select: { id: true, status: true, requestedAt: true, uploadedAt: true, sizeBytes: true, expiresAt: true },
+    }));
+  }),
+);
+
+router.get(
+  '/diagnostics/:bundleId/download',
+  asyncHandler(async (req, res) => {
+    if (!canDiagnose(req.portalUser)) return res.status(403).json({ error: 'Insufficient permissions' });
+    const b = await prisma.diagnosticBundle.findUnique({ where: { id: req.params.bundleId } });
+    const device = b && await prisma.monitoredDevice.findFirst({ where: { id: b.deviceId, ...deviceWhere(req.portalUser) }, select: { id: true, deviceName: true, organisationId: true } });
+    if (!b || !device) return res.status(404).json({ error: 'Bundle not found in your scope' });
+    if (b.status !== 'UPLOADED' || !b.data) return res.status(409).json({ error: 'The PC has not uploaded this bundle yet' });
+    await logAccess(req.portalUser, 'DOWNLOAD_DIAGNOSTICS', { organisationId: device.organisationId, meta: { deviceId: device.id, bundleId: b.id } });
+    const safe = (device.deviceName || 'device').replace(/[^\w.-]+/g, '_');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="diagnostics-${safe}-${b.uploadedAt.toISOString().slice(0, 16).replace(':', '')}.zip"`);
+    res.send(Buffer.from(b.data));
   }),
 );
 
