@@ -328,3 +328,22 @@ public class EncryptedSpoolTests
         finally { File.Delete(path); }
     }
 }
+
+public class TrayStatusTests
+{
+    [Fact]
+    public void Offline_shows_the_time_it_went_offline()
+    {
+        var (status, detail) = TrayIcon.Describe(DeviceMode.Active, false, true, new DateTime(2026, 11, 30, 10, 30, 0), new DateTime(2026, 11, 30, 10, 42, 0));
+        Assert.Equal("Offline since 10:42", status);
+        Assert.Equal("Last upload 10:30", detail);
+    }
+
+    [Theory]
+    [InlineData(0, false, true, "Connected")]
+    [InlineData(0, true, true, "Not monitored (licence or account)")]
+    [InlineData(1, false, true, "Paused by your company")]
+    [InlineData(0, false, false, "Connecting")]
+    public void States(int mode, bool notMonitored, bool enrolled, string expected) =>
+        Assert.Equal(expected, TrayIcon.Describe((DeviceMode)mode, notMonitored, enrolled, null, null).status);
+}
