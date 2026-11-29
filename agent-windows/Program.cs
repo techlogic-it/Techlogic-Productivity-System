@@ -16,11 +16,15 @@ internal static class Program
 {
     private static readonly HttpClient Http = new();
 
-    // WinForms' message loop (Application.Run) must own the main thread in the
-    // STA apartment, so the async startup work (enrol, fetch policy) runs
-    // synchronously-blocking here first, then the background tracker loop runs
-    // on its own Task while Application.Run takes the main thread for the
-    // work-tracker widget.
+    // Startup never waits for the network (story A1). Capture starts at once
+    // with the last known policy (or defaults); enrolment and the policy fetch
+    // run in the background with backoff until they succeed, and events are
+    // spooled locally until a token exists. The only reasons to exit are a
+    // fatal config error or the user session ending.
+    //
+    // WinForms' message loop (Application.Run) owns the main STA thread in
+    // both modes, so the work-tracker widget can appear later when a policy
+    // that enables it arrives (AgentAppContext).
     [STAThread]
     private static int Main(string[] args)
     {
@@ -39,54 +43,45 @@ internal static class Program
             AgentLog.SetDebug(cfg.DebugLogging);
             var state = AgentState.Load(cfg.StatePath);
             var id = Identity.Get();
-
-            EnsureEnrolled(cfg, state, id).GetAwaiter().GetResult();
-            var policy = FetchPolicy(cfg, state).GetAwaiter().GetResult();
-            AgentLog.Info(LogCode.Policy, $"policy: sample {policy.SampleIntervalSec}s, upload {policy.UploadIntervalSec}s, idle {policy.IdleThresholdSec}s, titles {policy.CollectWindowTitles}, screenshots {policy.CollectScreenshots}, work tracker {policy.WorkTrackerEnabled}");
             AgentLog.Info(LogCode.Identity, $"identity: {id.DisplayName} ({id.LocalAccountKey}) on {id.DeviceName}, device {state.DeviceId ?? "not enrolled"}{(cfg.ClaimCode is null ? "" : ", claim code configured")}");
+
+            // The one unrecoverable case: nothing to enrol with. Retrying cannot fix it.
+            if (string.IsNullOrEmpty(state.AgentToken) && string.IsNullOrEmpty(cfg.EnrollmentKey))
+            {
+                AgentLog.Error(LogCode.ConfigInvalid, "not enrolled and no enrollmentKey provided; reinstall with the company installer");
+                return 1;
+            }
+
+            var initial = state.LastPolicy ?? Policy.Default();
+            cfg.ApplyPolicyOverride(initial);
+            var policy = new PolicyHolder(initial);
+            AgentLog.Info(LogCode.Policy, $"starting with {(state.LastPolicy is null ? "default" : "last known")} policy: {initial.Describe()}");
 
             var agent = new Agent(cfg, state, id, policy);
 
             if (cfg.Once)
-            {
-                agent.SampleOnce();
-                Thread.Sleep(2000);
-                agent.SampleOnce();
-                agent.Flush().GetAwaiter().GetResult();
-                AgentLog.Info(LogCode.Shutdown, "done (--once)");
-                return 0;
-            }
+                return RunOnce(cfg, state, id, policy, agent);
 
             using var cts = new CancellationTokenSource();
+            var bootstrap = Task.Run(() => Bootstrap(cfg, state, id, policy, cts.Token));
+            var backgroundLoop = Task.Run(() => RunBackgroundLoop(agent, policy, cts.Token));
 
-            // The work-tracker widget is opt-in per company (MonitoringSetting.
-            // workTrackerEnabled) — most companies just want silent passive
-            // tracking with no on-screen window. Activity/idle tracking and
-            // screenshots run in RunBackgroundLoop either way, completely
-            // independent of whether the widget exists at all.
-            if (policy.WorkTrackerEnabled)
+            Application.SetHighDpiMode(HighDpiMode.SystemAware);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) => AgentLog.Error(LogCode.WorkTrackerFailed, "work-tracker widget error", e.Exception);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using (var context = new AgentAppContext(cfg, state, id, policy))
             {
-                AgentLog.Info(LogCode.Startup, "running: background tracker + work-tracker widget");
-                var backgroundLoop = Task.Run(() => RunBackgroundLoop(agent, policy, cts.Token));
-
-                Application.SetHighDpiMode(HighDpiMode.SystemAware);
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException += (_, e) => AgentLog.Error(LogCode.WorkTrackerFailed, "work-tracker widget error", e.Exception);
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                using (var widget = new WorkTrackerForm(cfg, state, id))
-                    Application.Run(widget);
-
-                AgentLog.Info(LogCode.Shutdown, "widget closed, shutting down with a final flush");
-                cts.Cancel();
-                backgroundLoop.GetAwaiter().GetResult();
+                Console.CancelKeyPress += (_, e) => { e.Cancel = true; context.ExitThread(); };
+                AgentLog.Info(LogCode.Startup, "running: capture started, enrolment and policy continue in the background");
+                Application.Run(context);
             }
-            else
-            {
-                AgentLog.Info(LogCode.Startup, "running: background tracker only (work tracker not enabled for this company)");
-                Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-                RunBackgroundLoop(agent, policy, cts.Token).GetAwaiter().GetResult();
-            }
+
+            AgentLog.Info(LogCode.Shutdown, "shutting down with a final flush");
+            cts.Cancel();
+            backgroundLoop.GetAwaiter().GetResult();
+            try { bootstrap.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
             AgentLog.Info(LogCode.Shutdown, "agent stopped");
             return 0;
         }
@@ -97,23 +92,71 @@ internal static class Program
         }
     }
 
-    private static async Task RunBackgroundLoop(Agent agent, Policy policy, CancellationToken token)
+    // --once (diagnostics): enrol and fetch policy a single time, take two
+    // samples, upload, exit. Failures are reported, not retried.
+    private static int RunOnce(Config cfg, AgentState state, Identity id, PolicyHolder policy, Agent agent)
+    {
+        try { EnsureEnrolled(cfg, state, id).GetAwaiter().GetResult(); }
+        catch (Exception ex)
+        {
+            AgentLog.Error(LogCode.Fatal, "--once: enrolment failed", ex);
+            return 1;
+        }
+        var fetched = FetchPolicy(cfg, state).GetAwaiter().GetResult();
+        if (fetched is not null) policy.Set(fetched);
+        agent.SampleOnce();
+        Thread.Sleep(2000);
+        agent.SampleOnce();
+        agent.Flush().GetAwaiter().GetResult();
+        AgentLog.Info(LogCode.Shutdown, "done (--once)");
+        return 0;
+    }
+
+    // Enrols (if needed) and fetches the policy, retrying with backoff until
+    // both succeed. Never throws except on cancellation.
+    private static async Task Bootstrap(Config cfg, AgentState state, Identity id, PolicyHolder policy, CancellationToken token)
+    {
+        for (var attempt = 0; !token.IsCancellationRequested; attempt++)
+        {
+            try
+            {
+                await EnsureEnrolled(cfg, state, id);
+                var fetched = await FetchPolicy(cfg, state);
+                if (fetched is not null)
+                {
+                    policy.Set(fetched);
+                    state.LastPolicy = fetched;
+                    TrySaveState(cfg, state);
+                    AgentLog.Info(LogCode.Policy, $"policy applied{(attempt > 0 ? $" after {attempt + 1} attempts" : "")}: {fetched.Describe()}");
+                    return;
+                }
+            }
+            catch (Exception) { /* EnsureEnrolled has already logged the cause */ }
+
+            var delay = Backoff.Delay(attempt);
+            AgentLog.Info(LogCode.Startup, $"enrolment/policy not complete, retry {attempt + 1} in {delay.TotalSeconds:0}s");
+            await Task.Delay(delay, token);
+        }
+    }
+
+    private static async Task RunBackgroundLoop(Agent agent, PolicyHolder policy, CancellationToken token)
     {
         agent.SampleOnce();
         var lastUpload = DateTime.UtcNow;
         var lastScreenshot = DateTime.MinValue; // MinValue so the first capture fires promptly, not after a full interval
         while (!token.IsCancellationRequested)
         {
-            try { await Task.Delay(policy.SampleIntervalSec * 1000, token); }
+            var p = policy.Current; // re-read every cycle so a policy that arrives later takes effect
+            try { await Task.Delay(p.SampleIntervalSec * 1000, token); }
             catch (TaskCanceledException) { break; }
 
             agent.SampleOnce();
-            if ((DateTime.UtcNow - lastUpload).TotalSeconds >= policy.UploadIntervalSec)
+            if ((DateTime.UtcNow - lastUpload).TotalSeconds >= p.UploadIntervalSec)
             {
                 await agent.Flush();
                 lastUpload = DateTime.UtcNow;
             }
-            if (policy.CollectScreenshots && (DateTime.UtcNow - lastScreenshot).TotalSeconds >= policy.ScreenshotIntervalSec)
+            if (p.CollectScreenshots && agent.HasToken && (DateTime.UtcNow - lastScreenshot).TotalSeconds >= p.ScreenshotIntervalSec)
             {
                 await agent.CaptureAndUploadScreenshot();
                 lastScreenshot = DateTime.UtcNow;
@@ -139,7 +182,7 @@ internal static class Program
             if (state.EnrolledKey == null && !string.IsNullOrEmpty(cfg.EnrollmentKey))
             {
                 state.EnrolledKey = cfg.EnrollmentKey; // backfill so a future real change is still detected
-                state.Save(cfg.StatePath);
+                TrySaveState(cfg, state);
             }
             return;
         }
@@ -173,15 +216,18 @@ internal static class Program
         }
 
         using var doc = JsonDocument.Parse(text);
+        // Set the token last: the capture loop treats a non-empty token as "enrolled".
         state.DeviceId = doc.RootElement.GetProperty("deviceId").GetString();
-        state.AgentToken = doc.RootElement.GetProperty("agentToken").GetString();
         state.EnrolledKey = cfg.EnrollmentKey; // remember which company/key this device is for
         state.Claimed = false; // a fresh enrolment hasn't redeemed a claim code yet
-        state.Save(cfg.StatePath);
+        state.AgentToken = doc.RootElement.GetProperty("agentToken").GetString();
+        TrySaveState(cfg, state);
         AgentLog.Info(LogCode.Enroll, $"enrolled (deviceId {state.DeviceId})");
     }
 
-    private static async Task<Policy> FetchPolicy(Config cfg, AgentState state)
+    // Returns null when the policy could not be fetched, so the caller keeps
+    // what it has and retries.
+    private static async Task<Policy?> FetchPolicy(Config cfg, AgentState state)
     {
         var policy = Policy.Default();
         try
@@ -189,38 +235,109 @@ internal static class Program
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{cfg.ServerUrl}/api/monitoring/config");
             req.Headers.Add("Authorization", $"Bearer {state.AgentToken}");
             using var res = await Http.SendAsync(req);
-            if (res.IsSuccessStatusCode)
+            if (!res.IsSuccessStatusCode)
             {
-                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-                var p = doc.RootElement.GetProperty("policy");
-                if (p.TryGetProperty("sampleIntervalSec", out var s)) policy.SampleIntervalSec = s.GetInt32();
-                if (p.TryGetProperty("idleThresholdSec", out var it)) policy.IdleThresholdSec = it.GetInt32();
-                if (p.TryGetProperty("uploadIntervalSec", out var u)) policy.UploadIntervalSec = u.GetInt32();
-                if (p.TryGetProperty("collectWindowTitles", out var c)) policy.CollectWindowTitles = c.GetBoolean();
-                if (p.TryGetProperty("maxBatchSize", out var m)) policy.MaxBatchSize = m.GetInt32();
-                if (p.TryGetProperty("collectScreenshots", out var cs)) policy.CollectScreenshots = cs.GetBoolean();
-                if (p.TryGetProperty("screenshotIntervalSec", out var si)) policy.ScreenshotIntervalSec = si.GetInt32();
-                if (p.TryGetProperty("workTrackerEnabled", out var wt)) policy.WorkTrackerEnabled = wt.GetBoolean();
-                if (p.TryGetProperty("debugLogging", out var dl) && dl.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.DebugLogging = dl.GetBoolean();
+                AgentLog.Warn(LogCode.PolicyFetchFailed, $"policy fetch returned HTTP {(int)res.StatusCode}");
+                return null;
             }
-            else
-            {
-                AgentLog.Warn(LogCode.PolicyFetchFailed, $"policy fetch returned HTTP {(int)res.StatusCode}, using defaults");
-            }
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var p = doc.RootElement.GetProperty("policy");
+            if (p.TryGetProperty("sampleIntervalSec", out var s)) policy.SampleIntervalSec = s.GetInt32();
+            if (p.TryGetProperty("idleThresholdSec", out var it)) policy.IdleThresholdSec = it.GetInt32();
+            if (p.TryGetProperty("uploadIntervalSec", out var u)) policy.UploadIntervalSec = u.GetInt32();
+            if (p.TryGetProperty("collectWindowTitles", out var c)) policy.CollectWindowTitles = c.GetBoolean();
+            if (p.TryGetProperty("maxBatchSize", out var m)) policy.MaxBatchSize = m.GetInt32();
+            if (p.TryGetProperty("collectScreenshots", out var cs)) policy.CollectScreenshots = cs.GetBoolean();
+            if (p.TryGetProperty("screenshotIntervalSec", out var si)) policy.ScreenshotIntervalSec = si.GetInt32();
+            if (p.TryGetProperty("workTrackerEnabled", out var wt)) policy.WorkTrackerEnabled = wt.GetBoolean();
+            if (p.TryGetProperty("debugLogging", out var dl) && dl.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.DebugLogging = dl.GetBoolean();
         }
         catch (Exception ex)
         {
-            // keep defaults if the policy fetch fails
-            AgentLog.Warn(LogCode.PolicyFetchFailed, "policy fetch failed, using defaults", ex);
+            AgentLog.Warn(LogCode.PolicyFetchFailed, "policy fetch failed", ex);
+            return null;
         }
         cfg.ApplyPolicyOverride(policy);
         AgentLog.SetDebug(cfg.DebugLogging || policy.DebugLogging);
         return policy;
     }
 
+    internal static void TrySaveState(Config cfg, AgentState state)
+    {
+        try { state.Save(cfg.StatePath); }
+        catch (Exception ex) { AgentLog.Warn(LogCode.StateWriteFailed, $"could not save state to {cfg.StatePath}", ex); }
+    }
+
     internal static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
     // Kept for older call sites; new code should call AgentLog with a LogCode.
     internal static void Log(string msg) => AgentLog.Info("GENERAL", msg);
+}
+
+// Retry schedule for enrolment and policy: 15 s, 30 s, 1 min, 2 min, then
+// every 5 min, each with +/-10% jitter so a site's PCs do not retry in step.
+internal static class Backoff
+{
+    private static readonly int[] StepsSec = { 15, 30, 60, 120, 300 };
+
+    public static TimeSpan Delay(int attempt)
+    {
+        var baseSec = StepsSec[Math.Min(Math.Max(attempt, 0), StepsSec.Length - 1)];
+        var jitter = 1 + (Random.Shared.NextDouble() * 0.2 - 0.1);
+        return TimeSpan.FromSeconds(baseSec * jitter);
+    }
+}
+
+// The current policy, swapped atomically when a newer one arrives. Readers
+// take Current once per use; Changed fires on the thread that called Set.
+internal sealed class PolicyHolder
+{
+    private volatile Policy _current;
+    public PolicyHolder(Policy initial) { _current = initial; }
+    public Policy Current => _current;
+    public event Action<Policy>? Changed;
+    public void Set(Policy p) { _current = p; Changed?.Invoke(p); }
+}
+
+// Owns the UI thread for the life of the process. Shows the work-tracker
+// widget once the policy enables it and the device has a token, whether that
+// is at startup or later. Closing the widget for real (sign-out, shutdown)
+// ends the process as before; the user's close button only hides it.
+internal sealed class AgentAppContext : ApplicationContext
+{
+    private readonly Config _cfg;
+    private readonly AgentState _state;
+    private readonly Identity _id;
+    private readonly Control _ui = new();
+    private WorkTrackerForm? _widget;
+
+    public AgentAppContext(Config cfg, AgentState state, Identity id, PolicyHolder policy)
+    {
+        _cfg = cfg; _state = state; _id = id;
+        _ui.CreateControl(); // window handle on this (UI) thread, used to marshal from background threads
+        _ = _ui.Handle;
+        policy.Changed += p =>
+        {
+            try { _ui.BeginInvoke(() => Apply(p)); }
+            catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not apply policy to the UI", ex); }
+        };
+        Apply(policy.Current);
+    }
+
+    private void Apply(Policy p)
+    {
+        if (!p.WorkTrackerEnabled || _widget is not null) return;
+        if (string.IsNullOrEmpty(_state.AgentToken)) return; // shown when the token arrives with the next policy
+        AgentLog.Info(LogCode.Startup, "showing work-tracker widget");
+        _widget = new WorkTrackerForm(_cfg, _state, _id);
+        _widget.FormClosed += (_, __) => ExitThread();
+        _widget.Show();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _widget?.Dispose(); _ui.Dispose(); }
+        base.Dispose(disposing);
+    }
 }
 
 // ── The capture + upload engine ──────────────────────────────────────────────
@@ -229,19 +346,22 @@ internal sealed class Agent
     private readonly Config _cfg;
     private readonly AgentState _state;
     private readonly Identity _id;
-    private readonly Policy _policy;
+    private readonly PolicyHolder _policy;
     private readonly List<Event> _buffer = new();
     private Segment? _current;
     private int _uploadFailures;
 
-    public Agent(Config cfg, AgentState state, Identity id, Policy policy)
+    public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy)
     { _cfg = cfg; _state = state; _id = id; _policy = policy; }
+
+    public bool HasToken => !string.IsNullOrEmpty(_state.AgentToken);
 
     public void SampleOnce()
     {
         var fg = Capture.GetForeground();
-        var isIdle = Capture.GetIdleSeconds() >= _policy.IdleThresholdSec;
-        var title = _policy.CollectWindowTitles ? fg.WindowTitle : null;
+        var policy = _policy.Current;
+        var isIdle = Capture.GetIdleSeconds() >= policy.IdleThresholdSec;
+        var title = policy.CollectWindowTitles ? fg.WindowTitle : null;
         var now = DateTime.UtcNow;
 
         if (_current is not null && (_current.ProcessName != fg.ProcessName || _current.IsIdle != isIdle))
@@ -270,11 +390,24 @@ internal sealed class Agent
     public async Task Flush()
     {
         CloseSegment(DateTime.UtcNow);
+        if (!HasToken)
+        {
+            // Not enrolled yet (A1): keep everything on disk until the background
+            // enrolment succeeds, then the next flush uploads the backlog.
+            if (_buffer.Count > 0)
+            {
+                Spool.Append(_cfg.SpoolPath, _buffer);
+                AgentLog.Debug(LogCode.Offline, $"not enrolled yet, spooled {_buffer.Count} event(s)");
+                _buffer.Clear();
+            }
+            return;
+        }
+        var maxBatch = _policy.Current.MaxBatchSize;
         var pending = new List<Event>(Spool.ReadAll(_cfg.SpoolPath));
         pending.AddRange(_buffer);
         if (pending.Count == 0) return;
 
-        var batch = pending.Take(_policy.MaxBatchSize).ToList();
+        var batch = pending.Take(maxBatch).ToList();
         var employee = new Dictionary<string, object?>
         {
             ["localAccountKey"] = _id.LocalAccountKey,
@@ -305,7 +438,7 @@ internal sealed class Agent
             var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : batch.Count;
             Spool.Clear(_cfg.SpoolPath);
             _buffer.Clear();
-            _buffer.AddRange(pending.Skip(_policy.MaxBatchSize));
+            _buffer.AddRange(pending.Skip(maxBatch));
             if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed) { _state.Claimed = true; _state.Save(_cfg.StatePath); }
             if (_uploadFailures > 0)
                 AgentLog.Info(LogCode.Upload, $"upload recovered after {_uploadFailures} failed attempt(s); uploaded {accepted} event(s)");
