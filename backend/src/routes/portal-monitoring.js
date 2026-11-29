@@ -35,6 +35,7 @@ import { alertOrgScope, alertWhere, listAlerts } from '../lib/alerts-view.js';
 import { liveStatus, latestSessionByEmployee } from '../lib/live-status.js';
 import { attendanceForDay } from '../lib/attendance.js';
 import { attendanceRows, attendanceCsv } from '../lib/attendance-report.js';
+import { presenceBoard, latestEventByEmployee, classifierFor } from '../lib/presence.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -780,6 +781,31 @@ router.get(
       lastSignOutAt: summary?.lastSignOutAt ?? att.lastSignOutAt,
       lockedSec: summary?.lockedSec ?? att.lockedSec,
     });
+  }),
+);
+
+// C5: GET /presence[?organisationId][&groupId]. Who is signed in right now,
+// by department: status, app category (never the window title) and time in
+// that state. The portal refreshes it every 60 s.
+router.get(
+  '/presence',
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'Choose a company' });
+    const where = { ...scopeFor(req.portalUser), organisationId: orgId, isActive: true };
+    if (req.query.groupId && ['PROVIDER_ADMIN', 'PROVIDER_SUPPORT', 'ORG_ADMIN', 'MANAGER'].includes(req.portalUser.role)) where.groupId = String(req.query.groupId);
+    const employees = await prisma.monitoredEmployee.findMany({
+      where,
+      select: { id: true, displayName: true, upn: true, group: { select: { id: true, name: true } }, primaryDevice: { select: { health: { select: { healthState: true, healthStateSince: true, sessionState: true, sessionStateSince: true, lastHeartbeatAt: true } } } } },
+    });
+    const ids = employees.map((e) => e.id);
+    const [lastSession, lastEvent, cls] = await Promise.all([
+      latestSessionByEmployee(prisma, ids).catch(() => new Map()),
+      latestEventByEmployee(prisma, ids).catch(() => new Map()),
+      effectiveClassification(orgId),
+    ]);
+    await logAccess(req.portalUser, 'VIEW_PRESENCE', { organisationId: orgId });
+    res.json({ at: new Date(), groups: presenceBoard(employees, { lastSession, lastEvent, classify: classifierFor(cls) }) });
   }),
 );
 

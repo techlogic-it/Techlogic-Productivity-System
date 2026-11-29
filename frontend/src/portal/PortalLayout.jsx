@@ -69,6 +69,7 @@ export default function PortalLayout({ children }) {
         </div>
         <nav className="flex-1 p-3 space-y-1">
           <NavItem to="/portal" end>Dashboard</NavItem>
+          {isAtLeast(user?.role, 'GROUP_ADMIN') && <NavItem to="/portal/now">Now</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && <NavItem to="/portal/employees">People</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && <NavItem to="/portal/reports">Reports</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && <NavItem to="/portal/heatmap">Heatmap</NavItem>}
