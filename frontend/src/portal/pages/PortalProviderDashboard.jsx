@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import portalApi from '../portalApi';
+import { ProviderHealthTable } from '../components/HealthOverview';
 
 // Provider business overview — how many companies use the product, how many
 // people they monitor, when each renews, and the monthly revenue they bring in.
@@ -77,6 +78,14 @@ export default function PortalProviderDashboard() {
           {withRejected.reduce((n, o) => n + o.notMonitoredCount, 0)} people at {withRejected.length} {withRejected.length === 1 ? 'company are' : 'companies are'} sending data that is not recorded (seat limit or removed): {withRejected.map((o) => `${o.name} (${o.notMonitoredCount})`).join(', ')}.
         </div>
       )}
+
+      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden mb-6">
+        <div className="px-4 py-3 border-b border-gray-100 font-semibold text-gray-700 text-sm flex items-center justify-between">
+          <span>Health today</span>
+          <span className="text-xs font-normal text-gray-400">Coverage = PCs reporting / PCs expected. Red = below 90% on a working day. Click a company for its devices.</span>
+        </div>
+        <ProviderHealthTable />
+      </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         <Kpi label="Companies" value={orgs.length} sub="using the product" />
