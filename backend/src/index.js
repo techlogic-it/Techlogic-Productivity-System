@@ -16,6 +16,7 @@ import { runDigests } from './lib/digests.js';
 import { runNotMonitoredAlerts } from './lib/not-monitored.js';
 import { runEmailOutbox, providerName } from './lib/email.js';
 import { runLivenessMonitor, onHealthStateChange } from './lib/liveness.js';
+import { runJob, pruneJobRuns } from './lib/jobs.js';
 import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
@@ -54,44 +55,35 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: err.message || 'Internal error' });
 });
 
-async function runRollup(trigger) {
-  try {
-    const r = await runMonitoringRollup();
-    console.log(`[rollup ${trigger}] events=${r.eventsProcessed} summaries=${r.summariesUpserted}`);
-  } catch (err) {
-    console.error('[rollup] failed:', err.message);
-  }
-}
-
 app.listen(PORT, () => {
   console.log(`Techlogic Productivity System API on port ${PORT}`);
-  // Productivity rollup cadence (default every 5 min; MON_ROLLUP_INTERVAL_MIN to override).
-  const rollupMin = Number(process.env.MON_ROLLUP_INTERVAL_MIN) || 5;
-  setTimeout(() => runRollup('startup'), 5000);
-  setInterval(() => runRollup('periodic'), rollupMin * 60 * 1000);
-  // Retention sweep daily.
-  setTimeout(() => runMonitoringRetention().catch(() => {}), 15000);
-  setInterval(() => runMonitoringRetention().catch(() => {}), 24 * 60 * 60 * 1000);
-  setTimeout(() => runScreenshotRetention().catch((e) => console.error('[screenshot-retention]', e.message)), 20000);
-  setInterval(() => runScreenshotRetention().catch((e) => console.error('[screenshot-retention]', e.message)), 24 * 60 * 60 * 1000);
-  // Email digests — tick every 15 min; runDigests sends each company's daily/weekly
-  // digest once, at its local send hour (de-duped via *SentOn markers).
-  setInterval(() => runDigests().catch((e) => console.error('[digests]', e.message)), 15 * 60 * 1000);
-  // Liveness monitor (D2): classify every device every 5 min.
-  // ...and alerts (E2): health changes open/resolve alerts; other checks follow each run.
-  onHealthStateChange(handleHealthChange);
-  installAlertLifecycle(); // E3: grouping, caps, re-notify, recovery emails, digest
-  const healthTick = () => runLivenessMonitor()
-    .then(() => runAlertChecks())
-    .then(() => runAlertDispatch())
-    .then(() => runAlertDigest())
-    .catch((e) => console.error('[liveness/alerts]', e.message));
-  setTimeout(healthTick, 45000);
-  setInterval(healthTick, 5 * 60 * 1000);
-  // Email outbox (E1): deliver queued emails every 30 s, with retries.
   console.log(`[email] provider: ${providerName}`);
-  setInterval(() => runEmailOutbox().catch((e) => console.error('[email-outbox]', e.message)), 30 * 1000);
-  // "Not monitored" alerts (G2): every 15 min, one email per company per episode.
-  setTimeout(() => runNotMonitoredAlerts().catch((e) => console.error('[not-monitored]', e.message)), 30000);
-  setInterval(() => runNotMonitoredAlerts().catch((e) => console.error('[not-monitored]', e.message)), 15 * 60 * 1000);
+  onHealthStateChange(handleHealthChange); // E2: health changes open/resolve alerts
+  installAlertLifecycle(); // E3: grouping, caps, re-notify, recovery emails, digest
+
+  // G7: every job runs once per cycle across instances (advisory lock) and is
+  // recorded in JobRun. schedule(name, everyMs, firstDelayMs, fn).
+  const schedule = (name, every, first, fn) => {
+    const tick = () => runJob(name, fn);
+    setTimeout(tick, first);
+    setInterval(tick, every);
+  };
+  const rollupMin = Number(process.env.MON_ROLLUP_INTERVAL_MIN) || 5;
+  schedule('rollup', rollupMin * 60_000, 5_000, () => runMonitoringRollup());
+  schedule('retention', 24 * 3600_000, 15_000, async () => ({ ...(await runMonitoringRetention()), jobRuns: await pruneJobRuns() }));
+  schedule('screenshot-retention', 24 * 3600_000, 20_000, () => runScreenshotRetention());
+  // Digests: runDigests sends each company's daily/weekly digest once, at its local send hour.
+  schedule('digests', 15 * 60_000, 60_000, () => runDigests());
+  // Liveness (D2) then alerts (E2 checks, E3 dispatch and digest), every 5 min.
+  schedule('health', 5 * 60_000, 45_000, async () => {
+    const liveness = await runLivenessMonitor();
+    const checks = await runAlertChecks();
+    const dispatch = await runAlertDispatch();
+    const digest = await runAlertDigest();
+    return { liveness, checks, dispatch, digest };
+  });
+  // Email outbox (E1): deliver queued emails every 30 s, with retries.
+  schedule('email-outbox', 30_000, 10_000, () => runEmailOutbox());
+  // "Not monitored" alerts (G2): one email per company per episode.
+  schedule('not-monitored-alerts', 15 * 60_000, 30_000, () => runNotMonitoredAlerts());
 });
