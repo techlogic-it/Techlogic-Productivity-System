@@ -24,6 +24,13 @@
          (System.Drawing) both come from the Windows Desktop shared framework
          with this on — no separate System.Drawing.Common package needed. -->
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- F1: publisher metadata in the file's properties. Signed builds carry the
+         same publisher, which antivirus and application control use to trust it. -->
+    <Company>Techlogic Services Ltd</Company>
+    <Product>Techlogic Productivity Agent</Product>
+    <AssemblyTitle>Techlogic Productivity Agent</AssemblyTitle>
+    <Description>Records application activity for Techlogic Productivity. Runs per user, no admin rights.</Description>
+    <Copyright>Copyright (c) Techlogic Services Ltd</Copyright>
   </PropertyGroup>
 
   <ItemGroup>
