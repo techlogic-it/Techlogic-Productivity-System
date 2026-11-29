@@ -11,7 +11,7 @@ import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStor
 import { effectiveScreenshotsEnabled, getMonitoringSettings } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
-import { validateActivityEvents } from '../lib/activity-events.js';
+import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
 import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
 import { enrollGuard, keyUsable } from '../lib/enroll-guard.js';
 import { dirtyKeys, enqueue as enqueueRollup, cached } from '../lib/rollup-queue.js';
@@ -428,7 +428,20 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
   const appByProc = new Map(apps.map((a) => [a.processName.toUpperCase(), a]));
 
   // G6: validate each event; store the good ones, report the rest.
-  const activity = validateActivityEvents(events, { maxAgeDays: RETENTION_DAYS, maxBatch: Math.max(0, AGENT_POLICY.maxBatchSize - sessionEvents.length) });
+  // B6: a PC clock more than 2 minutes out is corrected using the batch's
+  // sentAt, so activity lands at the real time; the skew is recorded.
+  const skewMs = clockSkewMs(req.body?.sentAt);
+  if (skewMs) {
+    console.warn(`[ingest] device ${device.id}: clock is ${Math.round(-skewMs / 60000)} min ${skewMs < 0 ? 'fast' : 'slow'}, correcting event times`);
+  }
+  if (req.body?.sentAt) {
+    const skewSec = Math.round((Date.now() - Date.parse(req.body.sentAt)) / 1000);
+    if (Number.isFinite(skewSec)) {
+      prisma.deviceHealth.upsert({ where: { deviceId: device.id }, create: { deviceId: device.id, organisationId: device.organisationId, clockSkewSec: skewSec }, update: { clockSkewSec: skewSec } })
+        .catch((e) => console.error(`[ingest] could not record clock skew: ${e.message}`));
+    }
+  }
+  const activity = validateActivityEvents(events, { maxAgeDays: RETENTION_DAYS, maxBatch: Math.max(0, AGENT_POLICY.maxBatchSize - sessionEvents.length), skewMs });
   if (activity.rejected.length) {
     console.warn(`[ingest] device ${device.id}: rejected ${activity.rejected.length} of ${events.length} event(s): ${[...new Set(activity.rejected.map((r) => r.reason))].slice(0, 3).join('; ')}`);
   }
@@ -450,7 +463,7 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
 
   // C2: validate each session event on its own; bad ones are reported back,
   // never allowed to fail the batch.
-  const session = validateSessionEvents(sessionEvents, { maxAgeDays: RETENTION_DAYS });
+  const session = validateSessionEvents(sessionEvents, { maxAgeDays: RETENTION_DAYS, skewMs });
   if (session.rejected.length) {
     console.warn(`[ingest] device ${device.id}: rejected ${session.rejected.length} session event(s): ${session.rejected.slice(0, 3).map((r) => r.reason).join('; ')}`);
   }

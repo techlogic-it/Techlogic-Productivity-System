@@ -42,3 +42,21 @@ test('clock skew is applied before checks', () => {
   assert.equal(r.valid.length, 1);
   assert.equal(r.valid[0].startTime.toISOString(), '2026-11-30T12:00:00.000Z');
 });
+
+import { clockSkewMs } from '../src/lib/activity-events.js';
+
+test('B6 AC: PC clock 3 hours fast -> events moved to the real time', () => {
+  const realNow = Date.parse('2026-11-30T12:00:00Z');
+  const pcNow = '2026-11-30T15:00:00Z'; // 3 h fast
+  const skew = clockSkewMs(pcNow, realNow);
+  assert.equal(skew, -3 * 3600_000);
+  const r = validateActivityEvents([ev(1, { startTime: '2026-11-30T14:50:00Z', endTime: '2026-11-30T14:55:00Z' })], { now: new Date(realNow), skewMs: skew });
+  assert.equal(r.valid[0].startTime.toISOString(), '2026-11-30T11:50:00.000Z');
+});
+
+test('B6: small differences (network delay) are not corrected; bad sentAt ignored', () => {
+  const realNow = Date.parse('2026-11-30T12:00:00Z');
+  assert.equal(clockSkewMs('2026-11-30T12:01:30Z', realNow), 0);
+  assert.equal(clockSkewMs('nonsense', realNow), 0);
+  assert.equal(clockSkewMs(undefined, realNow), 0);
+});

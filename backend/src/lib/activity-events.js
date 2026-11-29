@@ -6,6 +6,16 @@ export const MAX_DURATION_SEC = 24 * 3600;
 export const MAX_FUTURE_MS = 5 * 60_000;
 export const MAX_TITLE = 1024;
 
+// B6: correction to apply to a batch, from the agent's sentAt. Zero when the
+// clock is within 2 minutes (network delay) or sentAt is missing/invalid.
+export const SKEW_THRESHOLD_MS = 2 * 60_000;
+export function clockSkewMs(sentAt, now = Date.now()) {
+  const t = Date.parse(sentAt);
+  if (!sentAt || Number.isNaN(t)) return 0;
+  const skew = now - t; // positive = PC clock behind
+  return Math.abs(skew) > SKEW_THRESHOLD_MS ? skew : 0;
+}
+
 const isoOk = (v) => typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v));
 
 // Returns { valid: [normalised events], rejected: [{ id, index, reason }] }.
