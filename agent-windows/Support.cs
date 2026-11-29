@@ -216,13 +216,69 @@ internal static class Spool
                 if (string.IsNullOrWhiteSpace(lines[i])) continue;
                 if (TryParse<T>(lines[i]) is not null) removed++;
             }
-            var rest = lines.Skip(i).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
-            if (rest.Length == 0) File.Delete(path);
-            else File.WriteAllLines(path, rest);
+            WriteAtomic(path, lines.Skip(i).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray());
         }
     }
 
     public static void Clear(string path) { lock (Gate) { if (File.Exists(path)) File.Delete(path); } }
+
+    // A8 limits for the activity spool.
+    public const long MaxBytes = 50L * 1024 * 1024;
+    public static readonly TimeSpan MaxAge = TimeSpan.FromDays(14);
+
+    // A8: remove confirmed events by id (atomic rewrite). Corrupt lines go too.
+    public static void RemoveIds(string path, ISet<string> ids)
+    {
+        if (ids.Count == 0) return;
+        lock (Gate)
+        {
+            if (!File.Exists(path)) return;
+            var keep = File.ReadAllLines(path).Where(l => !string.IsNullOrWhiteSpace(l) && TryParse<Event>(l) is { } e && !ids.Contains(e.clientEventId)).ToArray();
+            WriteAtomic(path, keep);
+        }
+    }
+
+    // A8: keep the spool under maxBytes and maxAge, dropping the oldest events
+    // first. Returns how many were dropped.
+    public static int EnforceLimits(string path, long maxBytes, TimeSpan maxAge)
+    {
+        lock (Gate)
+        {
+            if (!File.Exists(path)) return 0;
+            var size = new FileInfo(path).Length;
+            var cutoff = DateTime.UtcNow - maxAge;
+            string? first;
+            using (var r = new StreamReader(path)) first = r.ReadLine();
+            var firstOld = first is not null && TryParse<Event>(first) is { } fe && IsOlder(fe, cutoff);
+            if (size <= maxBytes && !firstOld) return 0;
+
+            var lines = File.ReadAllLines(path).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+            var dropped = 0;
+            while (lines.Count > 0 && (TryParse<Event>(lines[0]) is not { } e || IsOlder(e, cutoff))) { lines.RemoveAt(0); dropped++; }
+            long total = lines.Sum(l => (long)System.Text.Encoding.UTF8.GetByteCount(l) + 2);
+            while (lines.Count > 0 && total > maxBytes)
+            {
+                total -= System.Text.Encoding.UTF8.GetByteCount(lines[0]) + 2;
+                lines.RemoveAt(0);
+                dropped++;
+            }
+            WriteAtomic(path, lines.ToArray());
+            return dropped;
+        }
+    }
+
+    private static bool IsOlder(Event e, DateTime cutoffUtc) =>
+        DateTime.TryParse(e.startTime, null, System.Globalization.DateTimeStyles.RoundtripKind, out var t) && t.ToUniversalTime() < cutoffUtc;
+
+    // Write to a temp file and rename over the original, so a crash never
+    // leaves a half-written spool (A8).
+    private static void WriteAtomic(string path, string[] lines)
+    {
+        if (lines.Length == 0) { File.Delete(path); return; }
+        var tmp = path + ".tmp";
+        File.WriteAllLines(tmp, lines);
+        File.Move(tmp, path, overwrite: true);
+    }
 
     private static T? TryParse<T>(string line) where T : class
     {

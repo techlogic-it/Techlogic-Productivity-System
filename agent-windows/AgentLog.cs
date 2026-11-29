@@ -176,6 +176,8 @@ internal static class LogCode
     public const string StateWriteFailed = "STATE_WRITE_FAILED";
     public const string SpoolCorrupt = "SPOOL_CORRUPT";
     public const string SpoolLocked = "SPOOL_LOCKED";
+    public const string SpoolTruncated = "SPOOL_TRUNCATED";
+    public const string EventsRejected = "EVENTS_REJECTED";
     public const string Screenshot = "SCREENSHOT";
     public const string ScreenshotCaptureFailed = "SCREENSHOT_CAPTURE_FAILED";
     public const string ScreenshotUploadFailed = "SCREENSHOT_UPLOAD_FAILED";
