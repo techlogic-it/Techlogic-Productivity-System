@@ -211,9 +211,12 @@ internal static class Spool
 {
     private static readonly object Gate = new();
 
+    // H3: every line is DPAPI-encrypted for this Windows user, so window
+    // titles never sit on disk in plain text. Plain lines from older versions
+    // are still read, and re-encrypted whenever the file is rewritten.
     public static void Append<T>(string path, IEnumerable<T> events)
     {
-        var lines = events.Select(e => JsonSerializer.Serialize(e)).ToArray();
+        var lines = events.Select(e => Secure.Protect(JsonSerializer.Serialize(e))).ToArray();
         if (lines.Length == 0) return;
         lock (Gate) File.AppendAllLines(path, lines);
     }
@@ -316,13 +319,17 @@ internal static class Spool
     {
         if (lines.Length == 0) { File.Delete(path); return; }
         var tmp = path + ".tmp";
-        File.WriteAllLines(tmp, lines);
+        File.WriteAllLines(tmp, lines.Select(l => Secure.IsProtected(l) ? l : Secure.Protect(l)));
         File.Move(tmp, path, overwrite: true);
     }
 
     private static T? TryParse<T>(string line) where T : class
     {
-        try { return JsonSerializer.Deserialize<T>(line); }
+        try
+        {
+            var json = Secure.IsProtected(line) ? Secure.Unprotect(line) : line;
+            return json is null ? null : JsonSerializer.Deserialize<T>(json);
+        }
         catch { return null; }
     }
 }

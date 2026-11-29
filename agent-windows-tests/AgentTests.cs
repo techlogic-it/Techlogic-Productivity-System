@@ -294,3 +294,37 @@ public class ProtectedStateTests
         finally { File.Delete(path); }
     }
 }
+
+public class EncryptedSpoolTests
+{
+    [Fact]
+    public void Window_titles_are_not_readable_in_the_spool_file()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"spool-{Guid.NewGuid()}.jsonl");
+        try
+        {
+            Spool.Append(path, new[] { new Event { clientEventId = "a", processName = "EXCEL.EXE", windowTitle = "Salaries 2026 - CONFIDENTIAL", startTime = DateTime.UtcNow.ToString("O"), endTime = DateTime.UtcNow.ToString("O") } });
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("CONFIDENTIAL", raw);
+            Assert.DoesNotContain("EXCEL", raw);
+            Assert.StartsWith("dp1:", raw);
+            Assert.Equal("Salaries 2026 - CONFIDENTIAL", Spool.ReadAll(path)[0].windowTitle);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Plain_lines_from_older_versions_are_read_and_re_encrypted_on_rewrite()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"spool-{Guid.NewGuid()}.jsonl");
+        try
+        {
+            File.WriteAllLines(path, new[] { "{\"clientEventId\":\"old\",\"windowTitle\":\"OLD TITLE\"}", "{\"clientEventId\":\"gone\",\"windowTitle\":\"x\"}" });
+            Assert.Equal(2, Spool.ReadAll(path).Count);
+            Spool.RemoveIds(path, new HashSet<string> { "gone" });
+            Assert.DoesNotContain("OLD TITLE", File.ReadAllText(path));
+            Assert.Equal("old", Spool.ReadAll(path)[0].clientEventId);
+        }
+        finally { File.Delete(path); }
+    }
+}
