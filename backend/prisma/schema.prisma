@@ -206,6 +206,12 @@ enum ProductivityWeight {
   NON_PRODUCTIVE
 }
 
+enum DeactivationReason {
+  UNINSTALLED
+  REMOVED_BY_ADMIN
+  SEAT_LIMIT
+}
+
 enum SessionEventType {
   LOGIN
   LOGOUT
@@ -274,6 +280,10 @@ model MonitoredEmployee {
   upn             String?
   displayName     String?
   isActive        Boolean          @default(true)
+  // Why isActive is false (G1). UNINSTALLED reactivates on reinstall; null on
+  // records deactivated before G1 (treated as REMOVED_BY_ADMIN).
+  deactivatedReason DeactivationReason?
+  deactivatedAt     DateTime?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 

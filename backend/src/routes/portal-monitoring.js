@@ -3,6 +3,7 @@ import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
 import prisma from '../prisma.js';
+import { DEACTIVATION, deactivationData, REACTIVATION_DATA } from '../lib/employee-status.js';
 import { authenticatePortal, requirePortalRole, scopeFor, blockReadOnlyProvider, isProviderRole } from '../middleware/portal-auth.js';
 import {
   dateOnly,
@@ -1015,7 +1016,10 @@ router.patch(
           if (active >= org.seatLimit) return res.status(409).json({ error: `Seat limit reached (${org.seatLimit}). Remove a monitored user first.` });
         }
       }
-      data.isActive = !!isActive;
+      // G1: record why, so a reinstall does not bring an admin-removed person back.
+      if (isActive && !target.isActive) Object.assign(data, REACTIVATION_DATA);
+      else if (!isActive && target.isActive) Object.assign(data, deactivationData(DEACTIVATION.REMOVED_BY_ADMIN));
+      else data.isActive = !!isActive;
     }
     if (req.body?.groupId !== undefined) {
       if (req.portalUser.role === 'GROUP_ADMIN') data.groupId = req.portalUser.groupId;
@@ -1039,7 +1043,7 @@ router.patch(
         data: { status: 'DISABLED' },
       });
     }
-    await logAccess(req.portalUser, 'MAP_EMPLOYEE', { targetEmployeeId: employee.id, meta: { groupId: employee.groupId } });
+    await logAccess(req.portalUser, 'MAP_EMPLOYEE', { targetEmployeeId: employee.id, meta: { groupId: employee.groupId, ...(isActive !== undefined ? { isActive: !!isActive } : {}) } });
     res.json(employee);
   }),
 );

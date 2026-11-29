@@ -8,6 +8,7 @@ import { hashEnrollmentKey } from '../lib/enrollment.js';
 import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStorageHealth } from '../lib/screenshots.js';
 import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
+import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecision, seatState } from '../lib/employee-status.js';
 
 const router = Router();
 
@@ -206,8 +207,24 @@ export async function resolveEmployee(device, employee, localKey) {
     where: { organisationId_localAccountKey: { organisationId: orgId, localAccountKey: localKey } },
   });
   if (existing) {
-    // A removed (deactivated) user stops being monitored and frees its seat.
-    if (!existing.isActive) return null;
+    if (!existing.isActive) {
+      // G1: someone whose agent was uninstalled comes back on reinstall (seat
+      // limit permitting). Someone an admin removed stays out.
+      const decision = existing.deactivatedReason === DEACTIVATION.UNINSTALLED
+        ? inactiveUploadDecision(existing, await seatState(prisma, orgId))
+        : inactiveUploadDecision(existing, null);
+      if (decision.action !== 'reactivate') return null;
+      console.info(`[monitoring] reactivating employee ${existing.id} after reinstall (device ${device.id})`);
+      return prisma.monitoredEmployee.update({
+        where: { id: existing.id },
+        data: {
+          ...REACTIVATION_DATA,
+          displayName: existing.claimStatus === 'CLAIMED' ? undefined : (employee?.displayName ?? undefined),
+          upn: employee?.upn ?? undefined,
+          primaryDeviceId: device.id,
+        },
+      });
+    }
     // Once an admin has named/mapped this person (CLAIMED), their manual name is
     // authoritative — don't let the agent's OS-derived name overwrite it on every
     // upload. While still UNMAPPED, keep refreshing the captured OS name.
@@ -396,9 +413,10 @@ router.post('/screenshot', authenticateAgent, asyncHandler(async (req, res) => {
 router.post('/retire', authenticateAgent, asyncHandler(async (req, res) => {
   const device = req.device;
   await prisma.monitoredDevice.update({ where: { id: device.id }, data: { status: 'DISABLED' } });
+  // UNINSTALLED (G1): they are reactivated automatically if the agent is reinstalled.
   await prisma.monitoredEmployee.updateMany({
     where: { primaryDeviceId: device.id, isActive: true },
-    data: { isActive: false },
+    data: deactivationData(DEACTIVATION.UNINSTALLED),
   });
   res.json({ ok: true });
 }));
