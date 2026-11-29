@@ -57,6 +57,7 @@ Test: send a test alert to a made-up address at a real domain; within a few minu
 | `PROVIDER_ALERT_EMAIL` | E4: Techlogic support distribution address for the rules marked support, for every company. Takes priority over `TECHLOGIC_SUPPORT_EMAIL` |
 | `TECHLOGIC_SUPPORT_EMAIL` | Techlogic support copy of AGENT_SILENT, AGENT_NEVER_REPORTED, STORAGE_FAILURE, AGENT_OUTDATED, COMPANY_COVERAGE_LOW; also the support address shown in emails (`SUPPORT_EMAIL` overrides that) |
 | `TECHLOGIC_ACCOUNTS_EMAIL` | Account owner copy of SEAT_LIMIT_NEAR and SEAT_LIMIT_REACHED |
+| `OPS_SUMMARY_EMAIL` | E9: the 08:30 UK daily operations summary (working days). Falls back to `PROVIDER_ALERT_EMAIL`, then `TECHLOGIC_SUPPORT_EMAIL`. Comma-separated list allowed |
 | `TECHLOGIC_ONCALL_EMAIL` | PLATFORM_INCIDENT (falls back to the support address) |
 
 **Recipients and preferences (E4).** Per company and rule, the admin picks which roles get it (Admins, Managers, Department managers; a department manager only hears about PCs and people in their own department) plus extra addresses, on the portal's **Notifications** page. Each user can turn off non-critical rules there, or with the one-click link in every alert email (signed with `UNSUBSCRIBE_SECRET`, else `PORTAL_JWT_SECRET`). Critical rules (AGENT_SILENT, AGENT_NEVER_REPORTED, SEAT_LIMIT_REACHED, STORAGE_FAILURE, PLATFORM_INCIDENT) cannot be turned off. Each company can have its own Techlogic account owner address (Companies, Company details), used instead of `TECHLOGIC_ACCOUNTS_EMAIL`.

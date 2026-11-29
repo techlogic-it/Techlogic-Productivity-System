@@ -24,6 +24,7 @@ import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
 import { markGapDayDirty } from './lib/data-gaps.js';
+import { runOpsSummary } from './lib/ops-summary.js';
 import { checkReadiness } from './lib/readiness.js';
 import { assessPlatform, syncPlatformIncident, lastHealthOkAt } from './lib/platform-health.js';
 
@@ -109,4 +110,6 @@ app.listen(PORT, () => {
   schedule('email-outbox', 30_000, 10_000, () => runEmailOutbox());
   // "Not monitored" alerts (G2): one email per company per episode.
   schedule('not-monitored-alerts', 15 * 60_000, 30_000, () => runNotMonitoredAlerts());
+  // E9: Techlogic's morning operations summary, 08:30 UK on working days.
+  schedule('ops-summary', 15 * 60_000, 90_000, () => runOpsSummary());
 });

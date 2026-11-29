@@ -74,4 +74,5 @@ export const JOB_SCHEDULE = {
   health: 5 * 60_000,
   'email-outbox': 30_000,
   'not-monitored-alerts': 15 * 60_000,
+  'ops-summary': 15 * 60_000,
 };
