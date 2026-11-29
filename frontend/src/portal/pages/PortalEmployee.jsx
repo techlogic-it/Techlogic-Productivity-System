@@ -5,6 +5,7 @@ import { fmtDur, fmtDateInput, fmtTime } from '../portalUtils';
 import { RingStat, hrsShort, RING } from '../components/RingStat';
 import TrendChart from '../components/TrendChart';
 import AppUsageBars from '../components/AppUsageBars';
+import { EmployeeDeviceBanner } from '../components/DeviceHealth';
 
 // Browsers are one process for every tab, so a per-process total would just say
 // "Microsoft Edge". Label browser rows by their window-title's first segment
@@ -173,6 +174,7 @@ export default function PortalEmployee() {
 
   return (
     <div className="max-w-4xl">
+      <EmployeeDeviceBanner employeeId={id} />
       <div className="flex items-start justify-between mb-4 flex-wrap gap-3">
         <div>
           <Link to="/portal/employees" className="text-sm text-teal-700 hover:underline">← People</Link>

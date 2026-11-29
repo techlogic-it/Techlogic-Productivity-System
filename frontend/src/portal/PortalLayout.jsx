@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import portalApi from './portalApi';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { usePortalAuth, isAtLeast } from './PortalAuthContext';
 
@@ -14,7 +15,7 @@ const ROLE_LABEL = {
   VIEWER: 'Viewer',
 };
 
-function NavItem({ to, end, children }) {
+function NavItem({ to, end, children, badge }) {
   return (
     <NavLink
       to={to}
@@ -25,7 +26,10 @@ function NavItem({ to, end, children }) {
         }`
       }
     >
-      {children}
+      <span className="flex items-center justify-between">
+        <span>{children}</span>
+        {badge > 0 && <span className="ml-2 rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white" title="Devices that need attention">{badge}</span>}
+      </span>
     </NavLink>
   );
 }
@@ -35,6 +39,16 @@ export default function PortalLayout({ children }) {
   const navigate = useNavigate();
 
   useEffect(() => { document.title = PRODUCT_NAME; }, []);
+
+  // D5: devices needing attention, refreshed every 5 minutes.
+  const [attention, setAttention] = useState(0);
+  useEffect(() => {
+    if (!isAtLeast(user?.role, 'MANAGER')) return undefined;
+    const load = () => portalApi.get('/monitoring/health/summary').then((r) => setAttention(r.data?.needsAttention || 0)).catch(() => {});
+    load();
+    const t = setInterval(load, 5 * 60 * 1000);
+    return () => clearInterval(t);
+  }, [user?.role]);
 
   const doLogout = async () => { await logout(); navigate('/portal/login'); };
 
@@ -57,7 +71,7 @@ export default function PortalLayout({ children }) {
           {user?.role === 'GROUP_ADMIN' && <NavItem to="/portal/team-report">Team summary</NavItem>}
           {isAtLeast(user?.role, 'MANAGER') && <NavItem to="/portal/executive">Executive summary</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && <NavItem to="/portal/time-tracking">Time Tracking</NavItem>}
-          {isAtLeast(user?.role, 'MANAGER') && <NavItem to="/portal/devices">Devices</NavItem>}
+          {isAtLeast(user?.role, 'MANAGER') && <NavItem to="/portal/devices" badge={attention}>Devices</NavItem>}
           {isAtLeast(user?.role, 'ORG_ADMIN') && <NavItem to="/portal/admin">{user?.role === 'PROVIDER_ADMIN' || user?.role === 'PROVIDER_SUPPORT' || user?.role === 'PROVIDER_VIEWER' ? 'Companies' : 'Admin'}</NavItem>}
           {isAtLeast(user?.role, 'ORG_ADMIN') && <NavItem to="/portal/settings">Settings</NavItem>}
           {user?.role === 'PROVIDER_ADMIN' && <NavItem to="/portal/provider-users">Provider users</NavItem>}
