@@ -10,6 +10,9 @@ internal sealed class Config
     public string? EnrollmentKey { get; private set; }
     public string? ClaimCode { get; private set; }
     public bool Once { get; private set; }
+    // Debug-level logging: config file "debugLogging": true, env AGENT_DEBUG=1, or
+    // --debug. The server can also switch it on per company through the policy.
+    public bool DebugLogging { get; private set; }
     public string StatePath { get; private set; } = "";
     public string SpoolPath { get; private set; } = "";
 
@@ -45,6 +48,9 @@ internal sealed class Config
                         ?? Environment.GetEnvironmentVariable("AGENT_CLAIM_CODE")
                         ?? FromFile("claimCode"),
             Once = cli.ContainsKey("once"),
+            DebugLogging = cli.ContainsKey("debug")
+                        || Environment.GetEnvironmentVariable("AGENT_DEBUG") is "1" or "true"
+                        || (hasFile && file.TryGetProperty("debugLogging", out var dbg) && dbg.ValueKind == JsonValueKind.True),
         };
         if (string.IsNullOrEmpty(cfg.ServerUrl))
             throw new Exception("serverUrl is required (--server / AGENT_SERVER_URL / config.serverUrl)");
@@ -85,6 +91,7 @@ internal sealed class Config
                 case "--claim": o["claim"] = argv[++i]; break;
                 case "--config": o["config"] = argv[++i]; break;
                 case "--once": o["once"] = null; break;
+                case "--debug": o["debug"] = null; break;
             }
         }
         return o;
@@ -129,6 +136,8 @@ internal sealed class Policy
     // MonitoringSetting.workTrackerEnabled). Independent of screenshots/activity
     // tracking, which run regardless of this.
     public bool WorkTrackerEnabled { get; set; }
+    // Server switch for Debug-level logging on this company's agents (I1).
+    public bool DebugLogging { get; set; }
 
     public static Policy Default() => new()
     {
@@ -156,12 +165,14 @@ internal static class Spool
     {
         var list = new List<Event>();
         if (!File.Exists(path)) return list;
+        var corrupt = 0;
         foreach (var line in File.ReadAllLines(path))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             try { var e = JsonSerializer.Deserialize<Event>(line); if (e is not null) list.Add(e); }
-            catch { /* skip corrupt line */ }
+            catch { corrupt++; /* skip corrupt line */ }
         }
+        if (corrupt > 0) AgentLog.Warn(LogCode.SpoolCorrupt, $"skipped {corrupt} corrupt line(s) in the offline spool");
         return list;
     }
 

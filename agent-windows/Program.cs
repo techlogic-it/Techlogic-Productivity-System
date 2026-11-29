@@ -24,16 +24,26 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        AgentLog.Init();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            AgentLog.Error(LogCode.Unhandled, $"unhandled exception (terminating: {e.IsTerminating})", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            AgentLog.Error(LogCode.Unhandled, "unobserved task exception", e.Exception);
+            e.SetObserved();
+        };
+        AgentLog.Info(LogCode.Startup, $"agent starting (pid {Environment.ProcessId}, os {Environment.OSVersion.VersionString}, 64-bit {Environment.Is64BitProcess}, log dir {AgentLog.Directory ?? "none"})");
         try
         {
             var cfg = Config.Load(args);
+            AgentLog.SetDebug(cfg.DebugLogging);
             var state = AgentState.Load(cfg.StatePath);
             var id = Identity.Get();
 
             EnsureEnrolled(cfg, state, id).GetAwaiter().GetResult();
             var policy = FetchPolicy(cfg, state).GetAwaiter().GetResult();
-            Log($"policy: sample {policy.SampleIntervalSec}s · upload {policy.UploadIntervalSec}s · idle {policy.IdleThresholdSec}s · titles {policy.CollectWindowTitles}");
-            Log($"identity: {id.DisplayName} ({id.LocalAccountKey}){(cfg.ClaimCode is null ? "" : $" · claim {cfg.ClaimCode}")}");
+            AgentLog.Info(LogCode.Policy, $"policy: sample {policy.SampleIntervalSec}s, upload {policy.UploadIntervalSec}s, idle {policy.IdleThresholdSec}s, titles {policy.CollectWindowTitles}, screenshots {policy.CollectScreenshots}, work tracker {policy.WorkTrackerEnabled}");
+            AgentLog.Info(LogCode.Identity, $"identity: {id.DisplayName} ({id.LocalAccountKey}) on {id.DeviceName}, device {state.DeviceId ?? "not enrolled"}{(cfg.ClaimCode is null ? "" : ", claim code configured")}");
 
             var agent = new Agent(cfg, state, id, policy);
 
@@ -43,7 +53,7 @@ internal static class Program
                 Thread.Sleep(2000);
                 agent.SampleOnce();
                 agent.Flush().GetAwaiter().GetResult();
-                Log("done (--once)");
+                AgentLog.Info(LogCode.Shutdown, "done (--once)");
                 return 0;
             }
 
@@ -56,30 +66,33 @@ internal static class Program
             // independent of whether the widget exists at all.
             if (policy.WorkTrackerEnabled)
             {
-                Log("running — background tracker + work-tracker widget");
+                AgentLog.Info(LogCode.Startup, "running: background tracker + work-tracker widget");
                 var backgroundLoop = Task.Run(() => RunBackgroundLoop(agent, policy, cts.Token));
 
                 Application.SetHighDpiMode(HighDpiMode.SystemAware);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += (_, e) => AgentLog.Error(LogCode.WorkTrackerFailed, "work-tracker widget error", e.Exception);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var widget = new WorkTrackerForm(cfg, state, id))
                     Application.Run(widget);
 
-                Log("shutting down — final flush…");
+                AgentLog.Info(LogCode.Shutdown, "widget closed, shutting down with a final flush");
                 cts.Cancel();
                 backgroundLoop.GetAwaiter().GetResult();
             }
             else
             {
-                Log("running — background tracker only (work tracker not enabled for this company)");
+                AgentLog.Info(LogCode.Startup, "running: background tracker only (work tracker not enabled for this company)");
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
                 RunBackgroundLoop(agent, policy, cts.Token).GetAwaiter().GetResult();
             }
+            AgentLog.Info(LogCode.Shutdown, "agent stopped");
             return 0;
         }
         catch (Exception ex)
         {
-            Log($"error: {ex.Message}");
+            AgentLog.Error(LogCode.Fatal, "agent stopped because of an error", ex);
             return 1;
         }
     }
@@ -131,19 +144,33 @@ internal static class Program
             return;
         }
         if (string.IsNullOrEmpty(cfg.EnrollmentKey))
+        {
+            AgentLog.Error(LogCode.ConfigInvalid, "not enrolled and no enrollmentKey provided");
             throw new Exception("Not enrolled and no enrollmentKey provided");
-        if (keyChanged) Log("enrolment key changed — re-enrolling this device into the new company…");
+        }
+        if (keyChanged) AgentLog.Info(LogCode.Enroll, "enrolment key changed, re-enrolling this device into the new company");
 
-        Log($"enrolling device \"{id.DeviceName}\"…");
+        AgentLog.Info(LogCode.Enroll, $"enrolling device \"{id.DeviceName}\"");
         var body = JsonSerializer.Serialize(new
         {
             enrollmentKey = cfg.EnrollmentKey,
             deviceName = id.DeviceName,
-            agentVersion = "win-0.8.1",
+            agentVersion = AgentInfo.Version,
         });
-        using var res = await Http.PostAsync($"{cfg.ServerUrl}/api/monitoring/enroll", Json(body));
+        HttpResponseMessage response;
+        try { response = await Http.PostAsync($"{cfg.ServerUrl}/api/monitoring/enroll", Json(body)); }
+        catch (Exception ex)
+        {
+            AgentLog.Error(LogCode.EnrollFailed, $"enrolment request to {cfg.ServerUrl} failed", ex);
+            throw;
+        }
+        using var res = response;
         var text = await res.Content.ReadAsStringAsync();
-        if (!res.IsSuccessStatusCode) throw new Exception($"enroll failed: {(int)res.StatusCode} {text}");
+        if (!res.IsSuccessStatusCode)
+        {
+            AgentLog.Error(LogCode.EnrollFailed, $"enrolment rejected: HTTP {(int)res.StatusCode} {AgentLog.Truncate(text)}");
+            throw new Exception($"enroll failed: {(int)res.StatusCode} {AgentLog.Truncate(text)}");
+        }
 
         using var doc = JsonDocument.Parse(text);
         state.DeviceId = doc.RootElement.GetProperty("deviceId").GetString();
@@ -151,7 +178,7 @@ internal static class Program
         state.EnrolledKey = cfg.EnrollmentKey; // remember which company/key this device is for
         state.Claimed = false; // a fresh enrolment hasn't redeemed a claim code yet
         state.Save(cfg.StatePath);
-        Log($"enrolled (deviceId {state.DeviceId})");
+        AgentLog.Info(LogCode.Enroll, $"enrolled (deviceId {state.DeviceId})");
     }
 
     private static async Task<Policy> FetchPolicy(Config cfg, AgentState state)
@@ -174,15 +201,26 @@ internal static class Program
                 if (p.TryGetProperty("collectScreenshots", out var cs)) policy.CollectScreenshots = cs.GetBoolean();
                 if (p.TryGetProperty("screenshotIntervalSec", out var si)) policy.ScreenshotIntervalSec = si.GetInt32();
                 if (p.TryGetProperty("workTrackerEnabled", out var wt)) policy.WorkTrackerEnabled = wt.GetBoolean();
+                if (p.TryGetProperty("debugLogging", out var dl) && dl.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.DebugLogging = dl.GetBoolean();
+            }
+            else
+            {
+                AgentLog.Warn(LogCode.PolicyFetchFailed, $"policy fetch returned HTTP {(int)res.StatusCode}, using defaults");
             }
         }
-        catch { /* keep defaults if the policy fetch fails */ }
+        catch (Exception ex)
+        {
+            // keep defaults if the policy fetch fails
+            AgentLog.Warn(LogCode.PolicyFetchFailed, "policy fetch failed, using defaults", ex);
+        }
         cfg.ApplyPolicyOverride(policy);
+        AgentLog.SetDebug(cfg.DebugLogging || policy.DebugLogging);
         return policy;
     }
 
     internal static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
-    internal static void Log(string msg) => Console.WriteLine($"[agent {DateTime.UtcNow:O}] {msg}");
+    // Kept for older call sites; new code should call AgentLog with a LogCode.
+    internal static void Log(string msg) => AgentLog.Info("GENERAL", msg);
 }
 
 // ── The capture + upload engine ──────────────────────────────────────────────
@@ -194,6 +232,7 @@ internal sealed class Agent
     private readonly Policy _policy;
     private readonly List<Event> _buffer = new();
     private Segment? _current;
+    private int _uploadFailures;
 
     public Agent(Config cfg, AgentState state, Identity id, Policy policy)
     { _cfg = cfg; _state = state; _id = id; _policy = policy; }
@@ -244,7 +283,7 @@ internal sealed class Agent
         if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed)
             employee["claimCode"] = _cfg.ClaimCode;
 
-        var body = JsonSerializer.Serialize(new { employee, events = batch, sessionEvents = Array.Empty<object>(), agentVersion = "win-0.8.1" });
+        var body = JsonSerializer.Serialize(new { employee, events = batch, sessionEvents = Array.Empty<object>(), agentVersion = AgentInfo.Version });
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/ingest") { Content = Program.Json(body) };
@@ -252,11 +291,15 @@ internal sealed class Agent
             using var res = await new HttpClient().SendAsync(req);
             if (res.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
             {
-                Program.Log($"FATAL: token rejected ({(int)res.StatusCode}) — re-enrol required. Exiting.");
+                AgentLog.Error(LogCode.TokenRejected, $"token rejected (HTTP {(int)res.StatusCode}), re-enrol required. Exiting.");
                 Environment.Exit(1);
             }
             if (!res.IsSuccessStatusCode)
-                throw new Exception($"ingest failed: {(int)res.StatusCode} {await res.Content.ReadAsStringAsync()}");
+            {
+                var err = AgentLog.Truncate(await res.Content.ReadAsStringAsync());
+                AgentLog.Warn(LogCode.UploadFailed, $"ingest returned HTTP {(int)res.StatusCode}: {err}");
+                throw new Exception($"ingest failed: {(int)res.StatusCode} {err}");
+            }
 
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : batch.Count;
@@ -264,13 +307,20 @@ internal sealed class Agent
             _buffer.Clear();
             _buffer.AddRange(pending.Skip(_policy.MaxBatchSize));
             if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed) { _state.Claimed = true; _state.Save(_cfg.StatePath); }
-            Program.Log($"uploaded {accepted} event(s)");
+            if (_uploadFailures > 0)
+                AgentLog.Info(LogCode.Upload, $"upload recovered after {_uploadFailures} failed attempt(s); uploaded {accepted} event(s)");
+            else
+                AgentLog.Debug(LogCode.Upload, $"uploaded {accepted} event(s)");
+            _uploadFailures = 0;
         }
         catch (Exception ex)
         {
             Spool.Append(_cfg.SpoolPath, _buffer);
             _buffer.Clear();
-            Program.Log($"offline — spooled {pending.Count} event(s) for retry ({ex.Message})");
+            _uploadFailures++;
+            // Log the first failure and then every 10th, so a long outage does not flood the log.
+            if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
+                AgentLog.Warn(LogCode.Offline, $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) spooled for retry", ex);
         }
     }
 
@@ -300,11 +350,11 @@ internal sealed class Agent
             req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
             using var res = await new HttpClient().SendAsync(req);
             if (!res.IsSuccessStatusCode)
-                Program.Log($"screenshot upload failed: {(int)res.StatusCode} {await res.Content.ReadAsStringAsync()}");
+                AgentLog.Warn(LogCode.ScreenshotUploadFailed, $"screenshot upload returned HTTP {(int)res.StatusCode}: {AgentLog.Truncate(await res.Content.ReadAsStringAsync())}");
         }
         catch (Exception ex)
         {
-            Program.Log($"screenshot upload error: {ex.Message}");
+            AgentLog.Warn(LogCode.ScreenshotUploadFailed, "screenshot upload failed", ex);
         }
     }
 }
@@ -436,6 +486,6 @@ internal static class Capture
             }
             finally { resized?.Dispose(); }
         }
-        catch (Exception ex) { Program.Log($"screenshot capture failed: {ex}"); return null; }
+        catch (Exception ex) { AgentLog.Warn(LogCode.ScreenshotCaptureFailed, "screenshot capture failed", ex); return null; }
     }
 }

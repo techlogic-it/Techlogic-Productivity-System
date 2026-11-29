@@ -33,7 +33,7 @@ internal sealed class WorkClient
                 list.Add(new ClientDto(el.GetProperty("id").GetString() ?? "", el.GetProperty("name").GetString() ?? ""));
             return list;
         }
-        catch { return new List<ClientDto>(); }
+        catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not load clients", ex); return new List<ClientDto>(); }
     }
 
     public async Task<List<string>> GetTasks()
@@ -51,7 +51,7 @@ internal sealed class WorkClient
             }
             return list;
         }
-        catch { return new List<string>(); }
+        catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not load tasks", ex); return new List<string>(); }
     }
 
     public async Task<List<OpenSessionDto>> GetOpenSessions(string localAccountKey)
@@ -72,7 +72,7 @@ internal sealed class WorkClient
             }
             return list;
         }
-        catch { return new List<OpenSessionDto>(); }
+        catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not load open work sessions", ex); return new List<OpenSessionDto>(); }
     }
 
     public async Task<bool> Start(string localAccountKey, string displayName, string? clientId, string taskName, string? notes, string agentSessionId)
@@ -92,7 +92,7 @@ internal sealed class WorkClient
             using var res = await Http.SendAsync(req);
             return res.IsSuccessStatusCode;
         }
-        catch { return false; }
+        catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not start work session", ex); return false; }
     }
 
     public async Task<bool> End(string agentSessionId)
@@ -105,7 +105,7 @@ internal sealed class WorkClient
             using var res = await Http.SendAsync(req);
             return res.IsSuccessStatusCode;
         }
-        catch { return false; }
+        catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not end work session", ex); return false; }
     }
 }
 

@@ -42,13 +42,32 @@ exe. Delete that file to force re-enrolment.
 
 - **Windows SmartScreen** may say "Windows protected your PC" → *More info → Run
   anyway* (it's unsigned).
-- The agent prints a line per cycle, e.g. `uploaded 3 event(s)`.
+- The agent writes its log to `%LOCALAPPDATA%\TechlogicProductivity\logsgent-YYYYMMDD.log`
+  (see **Logs** below). Uploads are logged at Debug level; run with `--debug` to see them.
 
 ## 4. See the data
 In the portal (**http://<MAC-LAN-IP>:5173/portal/login**, `demo@demo.local` /
 `Demo-Pass-2026!`) → **People**: the Windows machine's signed-in user appears under
 the key's default group (**Operations** for the test key), status **UNMAPPED**.
 Open their report for the timeline. Map them to a name/group to "claim" them.
+
+## Logs
+Every PC keeps a rolling log in `%LOCALAPPDATA%\TechlogicProductivity\logs\`:
+`agent-YYYYMMDD.log`, rolling to `agent-YYYYMMDD.1.log` and so on at 5 MB, with at most
+5 files (25 MB) kept. Each line is `UTC timestamp, level, version, code, message`:
+
+```
+2026-11-29T10:27:00.970Z WARN  win-0.8.2 POLICY_FETCH_FAILED policy fetch returned HTTP 500, using defaults
+2026-11-29T10:27:03.020Z ERROR win-0.8.2 TOKEN_REJECTED token rejected (HTTP 401), re-enrol required. Exiting.
+```
+
+Search for the code to find a failure: `ENROLL_FAILED`, `POLICY_FETCH_FAILED`, `OFFLINE`,
+`UPLOAD_FAILED`, `TOKEN_REJECTED`, `SCREENSHOT_*`, `WORKTRACKER_FAILED`, `UNHANDLED`, `FATAL`.
+The full list is `LogCode` in `AgentLog.cs`. Window titles, tokens, enrolment keys and claim
+codes are never logged.
+
+Debug level: `--debug`, env `AGENT_DEBUG=1`, `"debugLogging": true` in `agent.config.json`,
+or `debugLogging: true` in the server policy. `AGENT_LOG_DIR` overrides the folder.
 
 ## Notes for production (not in this test build)
 DPAPI-encrypt the token, store state under `%ProgramData%`, run as a **Windows
