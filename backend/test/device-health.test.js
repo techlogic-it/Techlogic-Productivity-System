@@ -51,3 +51,10 @@ test('policy version is stable and order-independent', () => {
   assert.notEqual(policyVersion({ a: 1 }), policyVersion({ a: 2 }));
   assert.equal(policyVersion({ a: 1 }).length, 12);
 });
+
+test('D3: more than 3 watchdog restarts in an hour is DEGRADED', () => {
+  const h = sanitizeHeartbeat({ watchdogRestartsLastHour: 4 }, now);
+  assert.equal(h.watchdogRestarts, 4);
+  assert.equal(reportedState(h, now), 'DEGRADED');
+  assert.equal(reportedState({ ...h, watchdogRestarts: 3 }, now), 'OK');
+});

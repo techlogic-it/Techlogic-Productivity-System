@@ -260,6 +260,7 @@ model DeviceHealth {
   screenshotsEnabled  Boolean?
   lastScreenshotError String?
   notMonitored        Boolean         @default(false)
+  watchdogRestarts    Int             @default(0) // D3: watchdog restarts in the last hour
   reportedState       String          @default("UNKNOWN") // agent's view: OK | DEGRADED | NOT_MONITORED
   changeKey           String?
   // Set by the liveness monitor (D2): HEALTHY, SILENT, ...
