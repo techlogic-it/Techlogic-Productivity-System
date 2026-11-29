@@ -50,6 +50,16 @@ Recommended (open decision in the plan): a dedicated subdomain `alerts.techlogic
 
 Test: send a test alert to a made-up address at a real domain; within a few minutes the Email log shows Hard bounce and the Notifications page shows the warning.
 
+## Teams or Slack channel for on-call (E10)
+
+| Variable | Notes |
+|---|---|
+| `TEAMS_WEBHOOK_URL` | Teams: in the on-call channel, Workflows, "Post to a channel when a webhook request is received", copy the URL. A legacy incoming webhook URL also works |
+| `SLACK_WEBHOOK_URL` | Slack incoming webhook for the on-call channel |
+| `CHAT_ALERT_TYPES` | Alert types to post, comma-separated. Default `PLATFORM_INCIDENT,STORAGE_FAILURE`; add e.g. `AGENT_SILENT` to see every silent PC |
+
+Posts go out when the alert is first sent (and on each reminder), even if no email address is set. Failures are retried twice and logged as `[chat]`. Customers never see these channels.
+
 ## Alert recipients (E2)
 
 | Variable | Used for |
