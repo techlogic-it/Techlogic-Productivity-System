@@ -180,6 +180,16 @@ internal sealed class Policy
     public bool WorkTrackerEnabled { get; set; }
     // A12/H5: show the notification-area icon (default on, for transparency).
     public bool ShowTrayIcon { get; set; } = true;
+    // H6: never capture a screenshot while one of these is in front.
+    public List<string> ScreenshotExcludedApps { get; set; } = new();
+    public List<string> ScreenshotExcludedKeywords { get; set; } = new();
+
+    // H6: true when the foreground window must not be captured.
+    public bool ExcludesFromScreenshot(string processName, string? title)
+    {
+        if (ScreenshotExcludedApps.Any(a => string.Equals(a, processName, StringComparison.OrdinalIgnoreCase))) return true;
+        return title is not null && ScreenshotExcludedKeywords.Any(k => k.Length > 0 && title.Contains(k, StringComparison.OrdinalIgnoreCase));
+    }
     // Server's policy id (D1), echoed in the heartbeat so the server can say "refresh".
     public string? Version { get; set; }
     // Server switch for Debug-level logging on this company's agents (I1).

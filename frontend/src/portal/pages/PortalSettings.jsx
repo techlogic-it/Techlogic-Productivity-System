@@ -93,6 +93,8 @@ export default function PortalSettings() {
         organisationId: orgId || undefined,
         screenshotsEnabled: !!s.screenshotsEnabled,
         screenshotIntervalSec: Number(s.screenshotIntervalSec) || 300,
+        screenshotExcludedApps: s.screenshotExcludedApps || '',
+        screenshotExcludedKeywords: s.screenshotExcludedKeywords || '',
       });
       setS(data); setMsg('Saved');
     } catch (e) { setError(e.response?.data?.error || 'Failed to save'); }
@@ -284,6 +286,13 @@ export default function PortalSettings() {
                   <option value={600}>Every 10 minutes</option>
                   <option value={1800}>Every 30 minutes</option>
                 </select>
+                <label className="block text-sm text-gray-600 mb-1">Never capture these apps</label>
+                <input value={s.screenshotExcludedApps || ''} onChange={(e) => setS({ ...s, screenshotExcludedApps: e.target.value })}
+                  placeholder="e.g. KEEPASS.EXE, 1PASSWORD.EXE" className="w-full max-w-md rounded-lg border border-gray-300 px-3 py-2 text-sm mb-3" />
+                <label className="block text-sm text-gray-600 mb-1">Never capture windows whose title contains</label>
+                <input value={s.screenshotExcludedKeywords || ''} onChange={(e) => setS({ ...s, screenshotExcludedKeywords: e.target.value })}
+                  placeholder="e.g. Online Banking, Payroll, HR" className="w-full max-w-md rounded-lg border border-gray-300 px-3 py-2 text-sm mb-1" />
+                <p className="text-xs text-gray-400 mb-3">Comma separated. While a matching app or window is in front, that screenshot is skipped.</p>
                 <p className="text-xs text-gray-400 mb-4">Captures apply on each PC's next config refresh. Screenshots are kept for 30 days, then automatically deleted.</p>
                 <div className="flex items-center gap-3">
                   <button onClick={saveScreenshots} className="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm">Save</button>
