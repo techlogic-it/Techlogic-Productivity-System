@@ -648,6 +648,7 @@ internal sealed class Agent
     private bool _haveLastSample;
     private DateTime _lastSampleWall;
     private long _lastSampleTick, _lastSampleAwake;
+    private int _lastSampleIntervalSec;
     private long _suspendedAtTicks; // UTC DateTime ticks of the last suspend, 0 = none; set from the SystemEvents thread
     private int _uploadFailures;
     private int _spoolErrors;
@@ -719,8 +720,16 @@ internal sealed class Agent
             Microsoft.Win32.SessionSwitchReason.SessionLogoff => SessionType.Logout,
             _ => null,
         };
-        if (reason == Microsoft.Win32.SessionSwitchReason.SessionLock) _locked = true;
-        if (reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) _locked = false;
+        // B4: locked, or the session disconnected (RDP / fast user switching):
+        // away from that moment, not after the 5 minute idle threshold.
+        if (reason is Microsoft.Win32.SessionSwitchReason.SessionLock
+            or Microsoft.Win32.SessionSwitchReason.RemoteDisconnect
+            or Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect)
+            SetAway(true);
+        if (reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock
+            or Microsoft.Win32.SessionSwitchReason.RemoteConnect
+            or Microsoft.Win32.SessionSwitchReason.ConsoleConnect)
+            SetAway(false);
         if (type is not null) { RecordSession(type); Heartbeat?.Wake(); }
     }
 
@@ -746,6 +755,25 @@ internal sealed class Agent
         try { return File.Exists(QuarantinePath) ? File.ReadLines(QuarantinePath).Count(l => l.Length > 0) : 0; }
         catch { return _quarantined; }
     }
+
+    // B4: close the open activity at the lock moment and record the locked
+    // time as away (idle) until unlock; the next sample after unlock starts
+    // fresh.
+    private void SetAway(bool away)
+    {
+        if (_locked == away) return;
+        _locked = away;
+        lock (_sync)
+        {
+            var now = AgentClock.UtcNow;
+            CloseSegment(now);
+            _titles.Reset();
+            if (away) _current = new Segment(LockedProcess, null, true, now);
+        }
+        AgentLog.Debug(LogCode.Session, away ? "locked/disconnected: recording as away" : "unlocked: recording resumes");
+    }
+
+    public const string LockedProcess = "LOCKED";
 
     // What the heartbeat reports (D1). Field names are the server's contract.
     public object HealthSnapshot()
@@ -808,6 +836,13 @@ internal sealed class Agent
     private void Record((string ProcessName, string? WindowTitle) fg, string? title, bool isIdle, DateTime now, long tick, long awake, Policy policy)
     {
         CloseAcrossGap(now, tick, awake, policy);
+        if (_locked)
+        {
+            // B4: whatever is "in front" (the lock screen, nothing) is away time.
+            fg = (LockedProcess, null);
+            title = null;
+            isIdle = true;
+        }
 
         if (_current is not null && (_current.ProcessName != fg.ProcessName || _current.IsIdle != isIdle))
         {
@@ -827,6 +862,7 @@ internal sealed class Agent
         if (_current.WindowTitle is null) _current.WindowTitle = title;
 
         _haveLastSample = true;
+        _lastSampleIntervalSec = policy.SampleIntervalSec;
         _lastSampleWall = now;
         _lastSampleTick = tick;
         _lastSampleAwake = awake;
@@ -893,7 +929,10 @@ internal sealed class Agent
     {
         var now = AgentClock.UtcNow;
         if (!_haveLastSample) return now;
-        var limit = TimeSpan.FromSeconds(3 * Math.Max(1, _policy.Current.SampleIntervalSec));
+        // Judge against the interval in effect at the last sample too: right
+        // after the policy shortens it (5 s default -> 1 s), the next sample is
+        // still on the old rhythm and that is not a gap.
+        var limit = TimeSpan.FromSeconds(3 * Math.Max(1, Math.Max(_policy.Current.SampleIntervalSec, _lastSampleIntervalSec)));
         var since = now - _lastSampleWall;
         return since < TimeSpan.Zero || since > limit ? _lastSampleWall : now;
     }
