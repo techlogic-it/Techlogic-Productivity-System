@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import portalApi from '../portalApi';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
 import StorageAdmin from '../components/StorageAdmin';
+import RecomputeHistory from '../components/RecomputeHistory';
 
 function Section({ title, children, action }) {
   return (
@@ -615,6 +616,12 @@ export default function PortalAdmin() {
           </div>
         )}
       </Section>
+
+      {canManageSeats && orgId && (
+        <Section title="Recompute history">
+          <RecomputeHistory orgId={orgId} />
+        </Section>
+      )}
 
       {isProviderAdmin && orgId && (
         <Section title="Screenshot storage">

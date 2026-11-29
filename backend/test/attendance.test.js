@@ -62,7 +62,7 @@ test('C3: rollup writes attendance fields, and a day with only session events ge
   const upserts = [];
   const empty = { findMany: async () => [] };
   await withFakes({
-    rollupQueue: { findMany: async () => [{ employeeId: 'e1', summaryDate: d, queuedAt: new Date() }], deleteMany: async () => ({ count: 1 }) },
+    rollupQueue: { findMany: async ({ where }) => (where?.background ? [] : [{ employeeId: 'e1', summaryDate: d, queuedAt: new Date() }]), deleteMany: async () => ({ count: 1 }) },
     activityEvent: empty,
     sessionEvent: { findMany: async ({ where }) => (where.occurredAt.lt > d ? [
       { employeeId: 'e1', type: 'LOGIN', occurredAt: new Date('2026-07-01T08:52:00+01:00') },

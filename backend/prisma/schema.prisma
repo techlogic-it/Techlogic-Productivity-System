@@ -411,9 +411,26 @@ model RollupQueue {
   employeeId  String
   summaryDate DateTime // UTC midnight, same as ActivitySummary.summaryDate
   queuedAt    DateTime @default(now())
+  // G13: recompute rows wait behind normal ingest rows, so a big history
+  // recompute never delays other companies' dashboards.
+  background  Boolean  @default(false)
 
   @@id([employeeId, summaryDate])
   @@index([queuedAt])
+  @@index([background, queuedAt])
+}
+
+// G13: a provider-run history recompute for one company and date range.
+model RecomputeRun {
+  id             String   @id @default(uuid())
+  organisationId String
+  fromDate       DateTime // UTC midnight of the first local day
+  toDate         DateTime // UTC midnight of the last local day
+  queuedDays     Int      @default(0)
+  requestedBy    String // PortalUser id
+  createdAt      DateTime @default(now())
+
+  @@index([organisationId, createdAt])
 }
 
 enum DeviceDisabledReason {
