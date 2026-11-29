@@ -94,7 +94,7 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
         health: { select: { lastHeartbeatAt: true, reportedState: true, healthState: true, lastErrorType: true } },
       },
     });
-    if (devices.length === 0) return { devices: 0, changes: 0, ms: Date.now() - started };
+    if (devices.length === 0) return { devices: 0, changes: 0, states: {}, ms: Date.now() - started };
     const ids = devices.map((d) => d.id);
 
     // Last session event per device in the last 7 days (one query).
@@ -124,6 +124,7 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
     })).map((g) => [g.id, g]));
 
     const changes = [];
+    const states = {}; // D7: devices per state after this run, for the platform check
     for (const d of devices) {
       const person = d.owner ?? personByDevice.get(d.id) ?? null;
       const office = applyGroupOverrides(settings.get(d.organisationId), person?.groupId ? groups.get(person.groupId) : null);
@@ -138,6 +139,7 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
         working: isWorkingTime(office, now),
         previous,
       }, now);
+      states[state] = (states[state] || 0) + 1;
       if (state !== previous) changes.push({ device: d, person, previous, state, office });
     }
 
@@ -159,7 +161,7 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
     }
     const ms = Date.now() - started;
     if (changes.length) console.log(`[liveness] ${devices.length} device(s), ${changes.length} state change(s) in ${ms} ms`);
-    return { devices: devices.length, changes: changes.length, ms };
+    return { devices: devices.length, changes: changes.length, states, ms };
   }
 }
 
