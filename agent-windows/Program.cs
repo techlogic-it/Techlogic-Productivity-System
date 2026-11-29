@@ -593,6 +593,7 @@ internal sealed class Agent
     private readonly DeviceAuth _auth;
     private readonly List<Event> _buffer = new();
     private Segment? _current;
+    private readonly TitleTracker _titles = new(); // B2
     // Last sample, for gap detection (B1).
     private bool _haveLastSample;
     private DateTime _lastSampleWall;
@@ -691,7 +692,19 @@ internal sealed class Agent
         CloseAcrossGap(now, tick, awake, policy);
 
         if (_current is not null && (_current.ProcessName != fg.ProcessName || _current.IsIdle != isIdle))
+        {
             CloseSegment(now);
+            _titles.Reset();
+        }
+        // B2: same app, different tab/document: a new segment once the new
+        // title is stable. Only when titles are collected (otherwise the
+        // server could not tell the segments apart anyway).
+        if (_current is not null && policy.CollectWindowTitles
+            && _titles.Observe(_current.WindowTitle, _current.Start, title, now) is { } split)
+        {
+            CloseSegment(split.at);
+            _current = new Segment(fg.ProcessName, split.title, isIdle, split.at);
+        }
         _current ??= new Segment(fg.ProcessName, title, isIdle, now);
         if (_current.WindowTitle is null) _current.WindowTitle = title;
 
@@ -1075,6 +1088,9 @@ internal static class Capture
 
     public static (string ProcessName, string? WindowTitle) GetForeground()
     {
+#if DEBUG
+        if (TestForeground() is { } fake) return fake;
+#endif
         try
         {
             var hwnd = GetForegroundWindow();
@@ -1092,6 +1108,29 @@ internal static class Capture
         }
         catch { return ("unknown", null); }
     }
+
+#if DEBUG
+    // Debug builds only. AGENT_TEST_FOREGROUND="CHROME.EXE|0=Work - Chrome;12=YouTube - Chrome"
+    // fakes the foreground window from N s after start; "{tick}" in a title is
+    // replaced by the elapsed seconds (a title that changes every second).
+    private static readonly System.Diagnostics.Stopwatch TestSince = System.Diagnostics.Stopwatch.StartNew();
+    private static (string, string?)? TestForeground()
+    {
+        var spec = Environment.GetEnvironmentVariable("AGENT_TEST_FOREGROUND");
+        if (string.IsNullOrEmpty(spec)) return null;
+        var bar = spec.IndexOf('|');
+        var proc = spec[..bar];
+        string? title = null;
+        var t = TestSince.Elapsed.TotalSeconds;
+        foreach (var part in spec[(bar + 1)..].Split(';'))
+        {
+            var eq = part.IndexOf('=');
+            if (eq > 0 && double.TryParse(part[..eq], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var at) && t >= at)
+                title = part[(eq + 1)..];
+        }
+        return (proc, title?.Replace("{tick}", ((int)t).ToString()));
+    }
+#endif
 
     public static int GetIdleSeconds()
     {
