@@ -1,4 +1,5 @@
 import prisma from '../prisma.js';
+import { claim as claimDirty, release as releaseDirty } from './rollup-queue.js';
 
 // Normalise a date string ("2026-05-25") or Date to UTC midnight of that day.
 // Matches the dateOnly() convention used in routes/daily-reports.js.
@@ -414,15 +415,35 @@ const RETENTION_DAYS = Number(process.env.MON_RETENTION_DAYS) || 90;
 // Recompute ActivitySummary for every (employee, day) touched in the trailing
 // window. Idempotent: re-running produces the same rows (upsert on the unique
 // [employeeId, summaryDate]).
-export async function runMonitoringRollup() {
-  const windowStart = dateOnly(new Date());
-  windowStart.setUTCDate(windowStart.getUTCDate() - (ROLLUP_WINDOW_DAYS - 1));
-
-  const { byOrg, byGroup, defaultCfg } = await loadOrgConfigs();
-
-  const events = await prisma.activityEvent.findMany({
-    where: { startTime: { gte: windowStart } },
+//
+// G8: incremental by default. Only the (employee, day) pairs in RollupQueue
+// (marked by ingest, rule changes and the daily sweep) are recomputed.
+// MON_ROLLUP_MODE=full restores the old whole-window recompute.
+export async function runMonitoringRollup({ mode = process.env.MON_ROLLUP_MODE || 'incremental' } = {}) {
+  if (mode === 'full') {
+    const windowStart = dateOnly(new Date());
+    windowStart.setUTCDate(windowStart.getUTCDate() - (ROLLUP_WINDOW_DAYS - 1));
+    const events = await prisma.activityEvent.findMany({ where: { startTime: { gte: windowStart } } });
+    return { mode, ...(await rollupEvents(events)) };
+  }
+  const dirty = await claimDirty();
+  if (!dirty.length) return { mode, dirtyDays: 0, eventsProcessed: 0, summariesUpserted: 0 };
+  const keys = new Set(dirty.map((r) => `${r.employeeId}|${dateOnly(r.summaryDate).toISOString()}`));
+  const times = dirty.map((r) => dateOnly(r.summaryDate).getTime());
+  const from = new Date(Math.min(...times));
+  const to = new Date(Math.max(...times) + 86400_000);
+  const candidates = await prisma.activityEvent.findMany({
+    where: { employeeId: { in: [...new Set(dirty.map((r) => r.employeeId))] }, startTime: { gte: from, lt: to } },
   });
+  const events = candidates.filter((e) => keys.has(`${e.employeeId}|${dateOnly(e.startTime).toISOString()}`));
+  const result = await rollupEvents(events);
+  await releaseDirty(dirty);
+  return { mode, dirtyDays: dirty.length, ...result };
+}
+
+// Recompute ActivitySummary rows for the employee-days present in `events`.
+async function rollupEvents(events) {
+  const { byOrg, byGroup, defaultCfg } = await loadOrgConfigs();
 
   // Resolve each employee's tenant once: drives both the per-org office-hours
   // split below and the denormalised columns on each summary row.

@@ -387,6 +387,16 @@ model JobRun {
   @@index([name, startedAt])
 }
 
+// Employee-days whose ActivitySummary must be recomputed (G8).
+model RollupQueue {
+  employeeId  String
+  summaryDate DateTime // UTC midnight, same as ActivitySummary.summaryDate
+  queuedAt    DateTime @default(now())
+
+  @@id([employeeId, summaryDate])
+  @@index([queuedAt])
+}
+
 enum DeviceDisabledReason {
   BY_ADMIN
   PERSON_REMOVED

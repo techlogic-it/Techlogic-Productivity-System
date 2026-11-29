@@ -12,6 +12,9 @@ import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents } from '../lib/activity-events.js';
+import { dirtyKeys, enqueue as enqueueRollup, cached } from '../lib/rollup-queue.js';
+
+const appCatalogue = cached(60_000, () => prisma.monitoredApp.findMany());
 const RETENTION_DAYS = Number(process.env.MON_RETENTION_DAYS) || 90;
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecision, seatState } from '../lib/employee-status.js';
 import { recordNotMonitored, resolveNotMonitored } from '../lib/not-monitored.js';
@@ -398,7 +401,7 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
   }
 
   // Build a processName â†’ app catalogue map for appId tagging.
-  const apps = await prisma.monitoredApp.findMany();
+  const apps = await appCatalogue(); // G8: cached for 60 s
   const appByProc = new Map(apps.map((a) => [a.processName.toUpperCase(), a]));
 
   // G6: validate each event; store the good ones, report the rest.
@@ -451,6 +454,11 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
     data: { lastSeenAt: new Date(), agentVersion: agentVersion ?? undefined },
   });
 
+  // G8: recompute only the days this upload touched.
+  if (activityRows.length) {
+    try { await enqueueRollup(dirtyKeys(activityRows)); }
+    catch (e) { console.error(`[ingest] could not queue rollup for device ${device.id}: ${e.message}`); }
+  }
   res.json({
     acceptedEvents: act.count,
     acceptedSessionEvents: sess.count,

@@ -3,6 +3,7 @@ import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
 import prisma from '../prisma.js';
+import { markOrgDirtyOnSuccess } from '../lib/rollup-queue.js';
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA } from '../lib/employee-status.js';
 import { openWhere, resolveNotMonitored, summarise } from '../lib/not-monitored.js';
 import { authenticatePortal, requirePortalRole, scopeFor, blockReadOnlyProvider, isProviderRole } from '../middleware/portal-auth.js';
@@ -59,6 +60,9 @@ import { signedScreenshotUrls, screenshotsAvailableFor, storageStatusFor } from 
 const router = Router();
 router.use(authenticatePortal);
 router.use(blockReadOnlyProvider); // PROVIDER_VIEWER may read but never write
+// G8: classification or office-hour changes recompute that company's recent days.
+router.use(['/apps/classify', '/org-categories', '/title-rules', '/settings', '/group-settings'],
+  markOrgDirtyOnSuccess((req) => req.portalUser?.organisationId || req.body?.organisationId || req.query?.organisationId));
 
 // Product dashboard reads. Tenant isolation comes from scopeFor() on every query
 // — this is the parallel of the internal monitoring.js dashboard plane, but
