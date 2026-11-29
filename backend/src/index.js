@@ -17,6 +17,7 @@ import { runNotMonitoredAlerts } from './lib/not-monitored.js';
 import { runEmailOutbox, providerName } from './lib/email.js';
 import { runLivenessMonitor, onHealthStateChange } from './lib/liveness.js';
 import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
+import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
 
 const app = express();
@@ -79,8 +80,11 @@ app.listen(PORT, () => {
   // Liveness monitor (D2): classify every device every 5 min.
   // ...and alerts (E2): health changes open/resolve alerts; other checks follow each run.
   onHealthStateChange(handleHealthChange);
+  installAlertLifecycle(); // E3: grouping, caps, re-notify, recovery emails, digest
   const healthTick = () => runLivenessMonitor()
     .then(() => runAlertChecks())
+    .then(() => runAlertDispatch())
+    .then(() => runAlertDigest())
     .catch((e) => console.error('[liveness/alerts]', e.message));
   setTimeout(healthTick, 45000);
   setInterval(healthTick, 5 * 60 * 1000);

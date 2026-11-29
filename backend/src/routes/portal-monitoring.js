@@ -22,6 +22,7 @@ import { generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js'
 import { sendDigest, emailConfigured } from '../lib/digests.js';
 import { sendEmail } from '../lib/email.js';
 import { DEFAULT_RULES, rulesFor } from '../lib/alerts.js';
+import { acknowledgeAlert } from '../lib/alert-lifecycle.js';
 import { signedScreenshotUrls, screenshotsAvailableFor, storageStatusFor } from '../lib/screenshots.js';
 
 const router = Router();
@@ -1027,6 +1028,21 @@ router.get(
       take: 200,
     });
     res.json(alerts);
+  }),
+);
+
+// E3: acknowledge an alert. Stops re-notification; it still resolves (and
+// sends the recovery email) when the problem clears.
+router.post(
+  '/alerts/:id/acknowledge',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const ok = await acknowledgeAlert(req.params.id, orgId, req.portalUser.id);
+    if (!ok) return res.status(404).json({ error: 'Open alert not found' });
+    await logAccess(req.portalUser, 'ACK_ALERT', { meta: { alertId: req.params.id } });
+    res.json({ ok: true });
   }),
 );
 

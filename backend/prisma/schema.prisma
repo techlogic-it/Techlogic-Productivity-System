@@ -336,10 +336,22 @@ model Alert {
   acknowledgedBy String?
   resolvedAt     DateTime?
   details        Json?
+  notifyPending  Boolean   @default(false) // E3: waiting for the dispatch pass
   createdAt      DateTime  @default(now())
 
   @@index([organisationId, state])
   @@index([deviceId, type, state])
+}
+
+// Alert emails sent, for grouping and the hourly cap (E3).
+model AlertEmailLog {
+  id             String   @id @default(uuid())
+  organisationId String?
+  kind           String // alert | summary | recovered | digest:YYYY-MM-DD
+  alertCount     Int      @default(1)
+  at             DateTime @default(now())
+
+  @@index([organisationId, at])
 }
 
 enum DeviceDisabledReason {
