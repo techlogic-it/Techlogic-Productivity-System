@@ -36,6 +36,7 @@ import { liveStatus, latestSessionByEmployee } from '../lib/live-status.js';
 import { attendanceForDay } from '../lib/attendance.js';
 import { attendanceRows, attendanceCsv } from '../lib/attendance-report.js';
 import { presenceBoard, latestEventByEmployee, classifierFor } from '../lib/presence.js';
+import { validateRange, startRecompute, runWithProgress } from '../lib/recompute.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -1424,6 +1425,41 @@ router.get(
     const orgs = new Map((await prisma.organisation.findMany({ where: { id: { in: orgIds } }, select: { id: true, name: true } })).map((o) => [o.id, o.name]));
     await logAccess(u, 'VIEW_EMAIL_LOG', { meta: { q: q || undefined, status: req.query.status || undefined } });
     res.json(rows.map((r) => ({ ...r, organisationName: orgs.get(r.organisationId) ?? null })));
+  }),
+);
+
+// ── G13: recompute history (provider admin and support only) ────────────────
+
+const canRecompute = (u) => u.role === 'PROVIDER_ADMIN' || u.role === 'PROVIDER_SUPPORT';
+
+// Start: { organisationId, fromDate, toDate } (local dates, up to 90 days back).
+router.post(
+  '/recompute',
+  asyncHandler(async (req, res) => {
+    if (!canRecompute(req.portalUser)) return res.status(403).json({ error: 'Techlogic admin or support only' });
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required (and must be in your scope)' });
+    const tz = (await getMonitoringSettings(orgId))?.timezone || 'Europe/London';
+    const v = validateRange(req.body?.fromDate, req.body?.toDate, localDate(Date.now(), tz));
+    if (v.error) return res.status(400).json({ error: v.error });
+    const run = await startRecompute({ organisationId: orgId, fromStr: req.body.fromDate, toStr: req.body.toDate, requestedBy: req.portalUser.id });
+    await logAccess(req.portalUser, 'RECOMPUTE_HISTORY', { organisationId: orgId, meta: { runId: run.id, fromDate: req.body.fromDate, toDate: req.body.toDate, days: v.days, queued: run.queuedDays } });
+    res.status(202).json(await runWithProgress(run));
+  }),
+);
+
+// Recent runs for a company, with progress and who ran them.
+router.get(
+  '/recompute',
+  asyncHandler(async (req, res) => {
+    if (!canRecompute(req.portalUser)) return res.status(403).json({ error: 'Techlogic admin or support only' });
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required (and must be in your scope)' });
+    const runs = await prisma.recomputeRun.findMany({ where: { organisationId: orgId }, orderBy: { createdAt: 'desc' }, take: 10 });
+    const users = new Map((await prisma.portalUser.findMany({ where: { id: { in: runs.map((r) => r.requestedBy) } }, select: { id: true, name: true, email: true } })).map((u) => [u.id, u.name || u.email]));
+    const out = [];
+    for (const r of runs) out.push({ ...(await runWithProgress(r)), requestedByName: users.get(r.requestedBy) || 'Unknown' });
+    res.json(out);
   }),
 );
 

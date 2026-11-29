@@ -41,7 +41,33 @@ export async function enqueue(keys) {
   return prisma.$executeRaw`
     INSERT INTO "RollupQueue" ("employeeId", "summaryDate", "queuedAt")
     SELECT * , now() FROM unnest(${emp}::text[], ${days}::timestamp[])
-    ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now()`;
+    ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now(), "background" = false`;
+}
+
+// G13: queue keys as background work (history recompute). A day already
+// queued as normal work stays normal.
+export async function enqueueBackground(keys) {
+  if (!keys.length) return 0;
+  let n = 0;
+  for (let i = 0; i < keys.length; i += 5000) {
+    const part = keys.slice(i, i + 5000);
+    const emp = part.map((k) => k.employeeId);
+    const days = part.map((k) => k.summaryDate);
+    n += await prisma.$executeRaw`
+      INSERT INTO "RollupQueue" ("employeeId", "summaryDate", "queuedAt", "background")
+      SELECT e, d, now(), true FROM unnest(${emp}::text[], ${days}::timestamp[]) AS t(e, d)
+      ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now()`;
+  }
+  return n;
+}
+
+// Pure: every (employee, local day) in [fromStr, toStr] (YYYY-MM-DD, inclusive).
+export function rangeKeys(employeeIds, fromStr, toStr) {
+  const out = [];
+  for (let d = new Date(`${fromStr}T00:00:00Z`); d <= new Date(`${toStr}T00:00:00Z`); d = new Date(d.getTime() + 86400_000)) {
+    for (const employeeId of employeeIds) out.push({ employeeId, summaryDate: d });
+  }
+  return out;
 }
 
 // Every employee-day with events in the window, optionally for one company.
@@ -54,7 +80,7 @@ export async function enqueueWindow(organisationId = null, days = WINDOW_DAYS) {
       FROM "ActivityEvent" e JOIN "MonitoredEmployee" m ON m.id = e."employeeId"
       CROSS JOIN LATERAL (VALUES (date_trunc('day', e."startTime") - interval '1 day'), (date_trunc('day', e."startTime")), (date_trunc('day', e."startTime") + interval '1 day')) AS d(day)
       WHERE m."organisationId" = ${organisationId} AND e."startTime" >= ${since}
-      ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now()`;
+      ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now(), "background" = false`;
   }
   return prisma.$executeRaw`
     INSERT INTO "RollupQueue" ("employeeId", "summaryDate", "queuedAt")
@@ -62,12 +88,19 @@ export async function enqueueWindow(organisationId = null, days = WINDOW_DAYS) {
     FROM "ActivityEvent" e
     CROSS JOIN LATERAL (VALUES (date_trunc('day', e."startTime") - interval '1 day'), (date_trunc('day', e."startTime")), (date_trunc('day', e."startTime") + interval '1 day')) AS d(day)
     WHERE e."startTime" >= ${since}
-    ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now()`;
+    ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now(), "background" = false`;
 }
 
-// Claim up to `limit` dirty days (oldest first).
+// Claim up to `limit` dirty days (oldest first). G13: normal work first;
+// background (recompute) rows only fill what is left, at most
+// BACKGROUND_PER_RUN per run, so they never starve fresh uploads.
+export const BACKGROUND_PER_RUN = Number(process.env.MON_RECOMPUTE_PER_RUN) || 2000;
 export async function claim(limit = 5000) {
-  return prisma.rollupQueue.findMany({ orderBy: { queuedAt: 'asc' }, take: limit });
+  const normal = await prisma.rollupQueue.findMany({ where: { background: false }, orderBy: { queuedAt: 'asc' }, take: limit });
+  const room = Math.min(BACKGROUND_PER_RUN, limit - normal.length);
+  if (room <= 0) return normal;
+  const bg = await prisma.rollupQueue.findMany({ where: { background: true }, orderBy: { queuedAt: 'asc' }, take: room });
+  return [...normal, ...bg];
 }
 
 // Remove processed rows, unless they were dirtied again after we read them.

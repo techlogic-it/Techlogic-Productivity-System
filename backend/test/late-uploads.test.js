@@ -57,7 +57,7 @@ test('G10 AC: a dirty day 12 days old is summarised on the next rollup run', asy
   let eventQuery = null;
   const empty = { findMany: async () => [] };
   await withFakes({
-    rollupQueue: { findMany: async () => queue.slice(), deleteMany: async ({ where }) => { const i = queue.findIndex((q) => q.employeeId === where.employeeId); if (i >= 0) queue.splice(i, 1); return { count: 1 }; } },
+    rollupQueue: { findMany: async ({ where }) => (where?.background ? [] : queue.slice()), deleteMany: async ({ where }) => { const i = queue.findIndex((q) => q.employeeId === where.employeeId); if (i >= 0) queue.splice(i, 1); return { count: 1 }; } },
     activityEvent: { findMany: async ({ where }) => { eventQuery = where; return events; } },
     monitoringSetting: { findMany: async () => [{ organisationId: null, officeStart: '08:00', officeEnd: '18:00', workingDays: '1,2,3,4,5,6,7', timezone: 'UTC' }] },
     group: empty,
