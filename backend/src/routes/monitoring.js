@@ -9,6 +9,7 @@ import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStor
 import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecision, seatState } from '../lib/employee-status.js';
+import { recordNotMonitored, resolveNotMonitored } from '../lib/not-monitored.js';
 
 const router = Router();
 
@@ -159,7 +160,10 @@ router.get('/config', authenticateAgent, asyncHandler(async (req, res) => {
 //                     an admin maps it (product build);
 //   legacy         â†’ upsert by entraUserId when the device has no organisation
 //                     (internal Scenario-B build, unchanged behaviour).
-export async function resolveEmployee(device, employee, localKey) {
+//
+// Returns null when the person must not be monitored; `why` (optional) then
+// gets { reason, employeeId } for the not-monitored log (G2).
+export async function resolveEmployee(device, employee, localKey, why = {}) {
   const orgId = device.organisationId;
 
   // Path A â€” claim code redemption (product).
@@ -213,7 +217,12 @@ export async function resolveEmployee(device, employee, localKey) {
       const decision = existing.deactivatedReason === DEACTIVATION.UNINSTALLED
         ? inactiveUploadDecision(existing, await seatState(prisma, orgId))
         : inactiveUploadDecision(existing, null);
-      if (decision.action !== 'reactivate') return null;
+      if (decision.action !== 'reactivate') {
+        why.reason = decision.reason;
+        why.employeeId = existing.id;
+        return null;
+      }
+      await resolveNotMonitored(orgId, localKey);
       console.info(`[monitoring] reactivating employee ${existing.id} after reinstall (device ${device.id})`);
       return prisma.monitoredEmployee.update({
         where: { id: existing.id },
@@ -242,8 +251,9 @@ export async function resolveEmployee(device, employee, localKey) {
   const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { seatLimit: true } });
   if (org?.seatLimit != null) {
     const activeCount = await prisma.monitoredEmployee.count({ where: { organisationId: orgId, isActive: true } });
-    if (activeCount >= org.seatLimit) return null; // at seat limit â€” not monitored
+    if (activeCount >= org.seatLimit) { why.reason = DEACTIVATION.SEAT_LIMIT; return null; } // at seat limit, not monitored (G2 records it)
   }
+  await resolveNotMonitored(orgId, localKey); // a seat was freed
   return prisma.monitoredEmployee.create({
     data: {
       organisationId: orgId,
@@ -277,11 +287,13 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
     return res.status(413).json({ error: `Batch exceeds ${AGENT_POLICY.maxBatchSize} events` });
   }
 
-  const emp = await resolveEmployee(device, employee, localKey);
+  const why = {};
+  const emp = await resolveEmployee(device, employee, localKey, why);
   if (!emp) {
     // Over the company's seat limit (or a removed user): accept the upload but
-    // store nothing, so the agent clears its spool and this user simply isn't
-    // monitored until a seat is freed.
+    // store nothing, so the agent clears its spool. G2: record it so admins
+    // see a banner and get an email instead of losing data silently.
+    await recordNotMonitored({ device, employee, localKey, reason: why.reason || DEACTIVATION.SEAT_LIMIT, employeeId: why.employeeId });
     await prisma.monitoredDevice.update({
       where: { id: device.id },
       data: { lastSeenAt: new Date(), agentVersion: agentVersion ?? undefined },
@@ -372,8 +384,12 @@ router.post('/screenshot', authenticateAgent, asyncHandler(async (req, res) => {
   if (buffer.length === 0) return res.status(400).json({ error: 'imageBase64 decoded to empty' });
   if (buffer.length > 3 * 1024 * 1024) return res.status(413).json({ error: 'Screenshot exceeds 3MB' });
 
-  const emp = await resolveEmployee(device, employee, localKey);
-  if (!emp) return res.json({ stored: false, notMonitored: true }); // over seat limit / removed user
+  const why = {};
+  const emp = await resolveEmployee(device, employee, localKey, why);
+  if (!emp) {
+    await recordNotMonitored({ device, employee, localKey, reason: why.reason || DEACTIVATION.SEAT_LIMIT, employeeId: why.employeeId });
+    return res.json({ stored: false, notMonitored: true }); // over seat limit / removed user
+  }
 
   // The person's own team has the final say (on, off, or inherit the company).
   const team = emp.groupId

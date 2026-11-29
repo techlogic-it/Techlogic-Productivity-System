@@ -4,6 +4,7 @@ import asyncHandler from 'express-async-handler';
 
 import prisma from '../prisma.js';
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA } from '../lib/employee-status.js';
+import { openWhere, resolveNotMonitored, summarise } from '../lib/not-monitored.js';
 import { authenticatePortal, requirePortalRole, scopeFor, blockReadOnlyProvider, isProviderRole } from '../middleware/portal-auth.js';
 import {
   dateOnly,
@@ -1043,8 +1044,41 @@ router.patch(
         data: { status: 'DISABLED' },
       });
     }
+    if (data.isActive === true) await resolveNotMonitored(employee.organisationId, employee.localAccountKey);
     await logAccess(req.portalUser, 'MAP_EMPLOYEE', { targetEmployeeId: employee.id, meta: { groupId: employee.groupId, ...(isActive !== undefined ? { isActive: !!isActive } : {}) } });
     res.json(employee);
+  }),
+);
+
+// People whose agent is sending but who are not monitored (G2): over the seat
+// limit or removed by an admin. Drives the Dashboard/People banner.
+router.get(
+  '/not-monitored',
+  asyncHandler(async (req, res) => {
+    const orgId = req.portalUser.organisationId || req.query.organisationId || null;
+    if (!orgId) return res.json({ count: 0, headline: '', byReason: {}, people: [], seats: null });
+    if (req.portalUser.organisationId && orgId !== req.portalUser.organisationId) return res.status(403).json({ error: 'Forbidden' });
+    const rows = await prisma.notMonitoredLog.findMany({
+      where: openWhere(orgId),
+      include: { device: { select: { deviceName: true } } },
+      orderBy: { lastSeenAt: 'desc' },
+    });
+    const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { seatLimit: true } });
+    const active = await prisma.monitoredEmployee.count({ where: { organisationId: orgId, isActive: true } });
+    res.json({
+      ...summarise(rows),
+      seats: { limit: org?.seatLimit ?? null, used: active },
+      people: rows.map((r) => ({
+        id: r.id,
+        name: r.displayName || r.localAccountKey,
+        deviceName: r.device?.deviceName ?? null,
+        reason: r.reason,
+        employeeId: r.employeeId,
+        firstSeenAt: r.firstSeenAt,
+        lastSeenAt: r.lastSeenAt,
+        count: r.count,
+      })),
+    });
   }),
 );
 
