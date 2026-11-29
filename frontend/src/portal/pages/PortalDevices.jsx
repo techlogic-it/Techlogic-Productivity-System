@@ -33,7 +33,7 @@ export default function PortalDevices() {
   const [devices, setDevices] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [companies, setCompanies] = useState([]);
-  const [companyId, setCompanyId] = useState('');
+  const [companyId, setCompanyId] = useState(searchParams.get('organisationId') || ''); // D6 drill-down
   const [search, setSearch] = useState('');
   const [showRetired, setShowRetired] = useState(false);
   // D5: 'Needs attention' filter (also from the nav badge and alert emails) and the health drawer.

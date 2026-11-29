@@ -29,6 +29,7 @@ import { stateMessage, errorMessage } from '../lib/health-messages.js';
 import { isOutdated, CURRENT_AGENT_VERSION } from '../lib/gap-report.js';
 import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, GAP_LABEL } from '../lib/data-gaps.js';
 import { validateSnooze, REASON_LABEL, ukBankHolidays, HOLIDAY_CALENDARS } from '../lib/snooze.js';
+import { coverageOverview } from '../lib/coverage.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -540,6 +541,23 @@ router.get(
     for (const r of rows) { const s = r.health?.healthState || 'UNKNOWN'; byState[s] = (byState[s] || 0) + 1; }
     const needsAttention = Object.entries(byState).filter(([s]) => ATTENTION_STATES.has(s)).reduce((n, [, c]) => n + c, 0);
     res.json({ needsAttention, byState, currentAgentVersion: CURRENT_AGENT_VERSION });
+  }),
+);
+
+// D6: coverage today per company in the caller's scope, worst first. Provider
+// support and viewer see only their assigned companies; company users see
+// their own company.
+router.get(
+  '/health/overview',
+  asyncHandler(async (req, res) => {
+    const u = req.portalUser;
+    let orgWhere;
+    if (u.role === 'PROVIDER_ADMIN') orgWhere = {};
+    else if (u.role === 'PROVIDER_SUPPORT' || u.role === 'PROVIDER_VIEWER') orgWhere = { id: { in: u.assignedOrgIds?.length ? u.assignedOrgIds : ['__none__'] } };
+    else orgWhere = { id: u.organisationId || '__none__' };
+    const pick = providerOrgScope(req);
+    if (pick) orgWhere = { ...orgWhere, AND: [{ id: pick }] };
+    res.json(await coverageOverview(orgWhere));
   }),
 );
 

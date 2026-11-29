@@ -12,6 +12,7 @@ import { sendEmail } from './email.js';
 import { renderAlert } from './alert-templates.js';
 import { getMonitoringSettings } from './monitoring-rollup.js';
 import { isSnoozed as snoozeCheck } from './snooze.js';
+import { coverageOverview } from './coverage.js';
 
 export const DEFAULT_RULES = Object.freeze({
   AGENT_SILENT: { recipients: ['admins', 'support'], timing: 'immediate', renotifyHours: 4 },
@@ -185,8 +186,22 @@ export function seatAlertState(used, limit, rules) {
 // are not single state changes.
 export async function runAlertChecks({ now = new Date() } = {}) {
   const orgs = await prisma.organisation.findMany({ where: { status: 'ACTIVE' }, select: { id: true, seatLimit: true } });
+  // D6: coverage per company, for COMPANY_COVERAGE_LOW (shown on the Alerts
+  // page; emailed by the daily summaries, not immediately).
+  let coverage = new Map();
+  try { coverage = new Map((await coverageOverview({}, now)).map((c) => [c.organisationId, c])); } catch (e) { console.error(`[alerts] coverage check failed: ${e.message}`); }
   for (const org of orgs) {
     const rules = await rulesFor(org.id);
+
+    const cov = coverage.get(org.id);
+    if (cov) {
+      const threshold = rules.COMPANY_COVERAGE_LOW?.thresholdPct ?? 90;
+      if (cov.workingDay && cov.coveragePct != null && cov.coveragePct < threshold) {
+        await openAlert({ organisationId: org.id, type: 'COMPANY_COVERAGE_LOW', details: { coveragePct: cov.coveragePct, expected: cov.expected, notReporting: cov.notReporting }, now });
+      } else if (cov.coveragePct == null || cov.coveragePct >= threshold) {
+        await resolveAlerts({ organisationId: org.id, types: ['COMPANY_COVERAGE_LOW'], now });
+      }
+    }
 
     // Seats: one alert per threshold crossing; closes when usage drops.
     if (org.seatLimit != null) {
