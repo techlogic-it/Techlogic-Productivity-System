@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { HealthBadge, DeviceHealthDrawer } from '../components/DeviceHealth';
+import DeviceCleanup from '../components/DeviceCleanup';
 import RecentInstalls from '../components/RecentInstalls';
 import portalApi from '../portalApi';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
@@ -29,6 +30,9 @@ export default function PortalDevices() {
   const { user } = usePortalAuth();
   const isProvider = isProviderRole(user.role);
   const isReadOnly = user.role === 'PROVIDER_VIEWER';
+  // G11: company admins and Techlogic admin/support can merge and retire.
+  const canCleanUp = ['ORG_ADMIN', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user.role);
+  const [showCleanup, setShowCleanup] = useState(false);
 
   const [devices, setDevices] = useState([]);
   const [employees, setEmployees] = useState([]);
@@ -143,6 +147,14 @@ export default function PortalDevices() {
       <p className="text-sm text-gray-500 mb-4">Every PC running the agent. Each device's activity is automatically attributed to the user logged into it. If the same person shows two devices running at once, retiring the stale one keeps the device count tidy (their hours are de-duplicated either way).</p>
 
       <RecentInstalls orgId={isProvider ? companyId : undefined} />
+      {canCleanUp && (!isProvider || companyId) && (
+        <div className="bg-white rounded-xl border border-gray-200 mb-4">
+          <button onClick={() => setShowCleanup(!showCleanup)} className="w-full text-left px-4 py-3 font-semibold text-gray-700 text-sm flex justify-between">
+            <span>Clean up duplicate and old PCs</span><span className="text-gray-400">{showCleanup ? '▾' : '▸'}</span>
+          </button>
+          {showCleanup && <DeviceCleanup orgId={isProvider ? companyId : null} onChanged={load} />}
+        </div>
+      )}
       {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">{error}</div>}
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
