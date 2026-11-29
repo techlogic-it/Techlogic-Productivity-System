@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import portalApi from '../portalApi';
+import { usePortalAuth } from '../PortalAuthContext';
+import { SnoozeControl } from './Snooze';
 
 // D5: device health badge, drawer with 30-day history, and the employee banner.
 
@@ -25,6 +27,8 @@ export function HealthBadge({ health }) {
 const fmt = (d) => (d ? new Date(d).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 
 export function DeviceHealthDrawer({ deviceId, onClose }) {
+  const { user } = usePortalAuth();
+  const canSnooze = ['ORG_ADMIN', 'MANAGER', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user?.role); // D9
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -52,6 +56,9 @@ export function DeviceHealthDrawer({ deviceId, onClose }) {
               <HealthBadge health={h} />
               <p className="mt-2 text-sm text-gray-700">{h.label}</p>
               {h.action && <p className="mt-2 rounded-lg bg-teal-50 border border-teal-200 p-2 text-sm text-teal-900"><strong>What to do:</strong> {h.action}</p>}
+            </div>
+            <div className="mb-4">
+              <SnoozeControl deviceId={deviceId} orgQuery={data.device?.organisationId ? `?organisationId=${data.device.organisationId}` : ''} canEdit={canSnooze} />
             </div>
             <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm mb-4">
               <dt className="text-gray-500">Last heartbeat</dt><dd>{fmt(h.lastHeartbeatAt)}</dd>

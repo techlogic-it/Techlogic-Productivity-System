@@ -11,6 +11,7 @@ import prisma from '../prisma.js';
 import { sendEmail } from './email.js';
 import { renderAlert } from './alert-templates.js';
 import { getMonitoringSettings } from './monitoring-rollup.js';
+import { isSnoozed as snoozeCheck } from './snooze.js';
 
 export const DEFAULT_RULES = Object.freeze({
   AGENT_SILENT: { recipients: ['admins', 'support'], timing: 'immediate', renotifyHours: 4 },
@@ -122,7 +123,7 @@ export function setDispatcher(fn) { dispatcher = fn; }
 export async function openAlert({ organisationId, type, deviceId = null, employeeId = null, details = {}, now = new Date() }) {
   const rule = (await rulesFor(organisationId))[type];
   if (!rule || !rule.enabled) return null;
-  if (employeeId && (await isSnoozed(employeeId, now))) return null;
+  if ((employeeId || deviceId) && (await isSnoozed({ organisationId, employeeId, deviceId }, now))) return null;
   const existing = await prisma.alert.findFirst({ where: { organisationId, type, deviceId, state: { in: ['OPEN', 'ACKNOWLEDGED'] } } });
   if (existing) return existing;
   const alert = await prisma.alert.create({
@@ -150,8 +151,14 @@ export async function resolveAlerts({ organisationId, deviceId = null, types, no
   return open;
 }
 
-// D9 (snooze) is not built yet; this is where it plugs in.
-async function isSnoozed() { return false; }
+// D9: no alerts for a snoozed person or device, or on a company holiday.
+// Fails open: if the check itself errors, the alert still goes out.
+async function isSnoozed(target, now) {
+  try { return await snoozeCheck(target, now); } catch (e) {
+    console.error(`[alerts] snooze check failed, alerting anyway: ${e.message}`);
+    return false;
+  }
+}
 
 // D2 listener: device health state changed.
 export async function handleHealthChange({ device, person, state, now = new Date() }) {
