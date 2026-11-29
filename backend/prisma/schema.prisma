@@ -245,6 +245,7 @@ model DeviceHealth {
   uptimeSec           Int?
   processRestarts     Int             @default(0)
   sessionState        String? // active | idle | locked | signed_out
+  sessionStateSince   DateTime? // C4: when sessionState last changed
   lastUploadAt        DateTime?
   spoolCount          Int             @default(0)
   spoolOldestAt       DateTime?

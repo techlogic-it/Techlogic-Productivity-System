@@ -234,8 +234,10 @@ router.post('/heartbeat', authenticateAgentAllowDisabled, asyncHandler(async (re
   const h = sanitizeHeartbeat(req.body, now);
   const state = reportedState(h, now);
   const key = changeKey(h, state);
-  const previous = await prisma.deviceHealth.findUnique({ where: { deviceId: device.id }, select: { changeKey: true } });
+  const previous = await prisma.deviceHealth.findUnique({ where: { deviceId: device.id }, select: { changeKey: true, sessionState: true } });
   const data = { ...h, organisationId: device.organisationId, lastHeartbeatAt: now, reportedState: state, changeKey: key };
+  // C4: when the session state (active, idle, locked, signed out) changed, for "since".
+  if (h.sessionState && h.sessionState !== previous?.sessionState) data.sessionStateSince = now;
   await prisma.deviceHealth.upsert({ where: { deviceId: device.id }, create: { deviceId: device.id, ...data }, update: data });
   const writes = [
     prisma.monitoredDevice.update({ where: { id: device.id }, data: { lastSeenAt: now, agentVersion: h.agentVersion ?? undefined } }),
