@@ -665,6 +665,7 @@ internal sealed class Agent
     private DateTime? _lastUploadAt;
     private volatile string? _lastScreenshotError;
     private int _spoolTruncated; // A8: events dropped because the spool hit its limit
+    private int _quarantined; // A9
 
     public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth)
     {
@@ -723,6 +724,29 @@ internal sealed class Agent
         if (type is not null) { RecordSession(type); Heartbeat?.Wake(); }
     }
 
+    // A9: events the server will never accept are kept in a quarantine file
+    // (for support to inspect) instead of blocking the queue. Capped at 5 MB.
+    private string QuarantinePath => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_cfg.SpoolPath)) ?? ".", "agent.quarantine.jsonl");
+
+    private void Quarantine(IReadOnlyList<Event> events, string reason)
+    {
+        try
+        {
+            var path = QuarantinePath;
+            if (File.Exists(path) && new FileInfo(path).Length > 5 * 1024 * 1024) File.Move(path, path + ".old", overwrite: true);
+            Spool.Append(path, events.Select(e => new QuarantinedEvent { quarantinedAt = DateTime.UtcNow.ToString("O"), reason = AgentLog.Truncate(reason), ev = e }));
+            _quarantined += events.Count;
+            AgentLog.Warn(LogCode.EventsQuarantined, $"{events.Count} event(s) quarantined: {AgentLog.Truncate(reason)}");
+        }
+        catch (Exception ex) { AgentLog.Warn(LogCode.EventsQuarantined, "could not write the quarantine file; the event is dropped", ex); }
+    }
+
+    private int QuarantinedCount()
+    {
+        try { return File.Exists(QuarantinePath) ? File.ReadLines(QuarantinePath).Count(l => l.Length > 0) : 0; }
+        catch { return _quarantined; }
+    }
+
     // What the heartbeat reports (D1). Field names are the server's contract.
     public object HealthSnapshot()
     {
@@ -742,7 +766,7 @@ internal sealed class Agent
             lastUploadAt = _lastUploadAt?.ToString("O"),
             spoolCount = spooled.Count,
             spoolOldestAt = oldest,
-            quarantinedCount = 0, // B5
+            quarantinedCount = QuarantinedCount(), // A9
             lastErrorType = code,
             lastErrorMessage = message,
             lastErrorAt = at?.ToString("O"),
@@ -915,6 +939,9 @@ internal sealed class Agent
     // to be sent again; the server de-duplicates on clientEventId. While a
     // backlog exists, up to 10 batches go per upload cycle.
     private const int MaxBatchesPerFlush = 10;
+    // A9: shrinks when the server refuses a batch as too large or malformed
+    // (413/400), grows back after successes.
+    private int _batchLimit = int.MaxValue;
 
     private async Task<bool> FlushLocked()
     {
@@ -965,7 +992,7 @@ internal sealed class Agent
             // in-memory events this time and leave the spool for later (A3).
             TryReadSpool(out var spooled);
             spoolTotal = spooled.Count;
-            var maxBatch = Math.Max(1, _policy.Current.MaxBatchSize);
+            var maxBatch = Math.Max(1, Math.Min(_policy.Current.MaxBatchSize, _batchLimit));
             if (includeSessions)
             {
                 // C1: session events first (few, and they matter for attendance).
@@ -1004,17 +1031,43 @@ internal sealed class Agent
                 if (Mode == DeviceMode.Retired) lock (_sync) _buffer.Clear();
                 return (false, false);
             }
+            var code = (int)res.StatusCode;
+            if (code is 413 or 400 && pending.Count > 0)
+            {
+                // A9: the server refuses this batch as too large or malformed.
+                // Split it; a single event it still refuses is quarantined so it
+                // can never block the queue behind it.
+                var err = AgentLog.Truncate(await res.Content.ReadAsStringAsync());
+                if (pending.Count > 1)
+                {
+                    _batchLimit = Math.Max(1, pending.Count / 2);
+                    AgentLog.Warn(LogCode.UploadFailed, $"ingest refused a batch of {pending.Count} (HTTP {code}: {err}); retrying in batches of {_batchLimit}");
+                    return (true, true);
+                }
+                if (code == 400)
+                {
+                    lock (_sync)
+                    {
+                        Quarantine(pending, $"HTTP 400: {err}");
+                        var ids = new HashSet<string>(pending.Select(e => e.clientEventId));
+                        _buffer.RemoveAll(e => ids.Contains(e.clientEventId));
+                        try { Spool.RemoveIds(_cfg.SpoolPath, ids); } catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "could not remove a quarantined event from the spool", ex); }
+                    }
+                    return (true, true);
+                }
+            }
             if (!res.IsSuccessStatusCode)
             {
                 var err = AgentLog.Truncate(await res.Content.ReadAsStringAsync());
-                AgentLog.Warn(LogCode.UploadFailed, $"ingest returned HTTP {(int)res.StatusCode}: {err}");
-                throw new Exception($"ingest failed: {(int)res.StatusCode} {err}");
+                AgentLog.Warn(LogCode.UploadFailed, $"ingest returned HTTP {code}: {err}");
+                throw new Exception($"ingest failed: {code} {err}");
             }
 
             _auth.MarkAccepted();
+            if (_batchLimit != int.MaxValue) _batchLimit = _batchLimit >= _policy.Current.MaxBatchSize / 2 ? int.MaxValue : _batchLimit * 2;
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var root = doc.RootElement;
-            var done = ConfirmedIds(root, pending);
+            var done = ConfirmedIds(root, pending, Quarantine);
             var accepted = root.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
             _notMonitored = root.TryGetProperty("notMonitored", out var nm) && nm.ValueKind == JsonValueKind.True;
             _lastUploadAt = DateTime.UtcNow;
@@ -1063,7 +1116,7 @@ internal sealed class Agent
     // Ids the server is finished with: accepted, plus rejected as invalid (G6),
     // which would be rejected again. Older servers send only a count: then a
     // success means the whole batch was taken.
-    internal static HashSet<string> ConfirmedIds(JsonElement root, IReadOnlyList<Event> sent)
+    internal static HashSet<string> ConfirmedIds(JsonElement root, IReadOnlyList<Event> sent, Action<IReadOnlyList<Event>, string>? quarantine = null)
     {
         var ids = new HashSet<string>();
         var hasLists = false;
@@ -1076,11 +1129,19 @@ internal sealed class Agent
         {
             hasLists = true;
             var n = 0;
+            var byId = sent.GroupBy(e => e.clientEventId).ToDictionary(g => g.Key, g => g.First());
             foreach (var x in rej.EnumerateArray())
             {
-                if (x.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String) { ids.Add(id.GetString()!); n++; }
+                if (x.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                {
+                    var key = id.GetString()!;
+                    ids.Add(key);
+                    n++;
+                    var reason = x.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString()! : "rejected";
+                    if (quarantine is not null && byId.TryGetValue(key, out var ev)) quarantine(new[] { ev }, reason);
+                }
             }
-            if (n > 0) AgentLog.Warn(LogCode.EventsRejected, $"server rejected {n} event(s) as invalid; they are dropped: {AgentLog.Truncate(rej.ToString())}");
+            if (n > 0) AgentLog.Warn(LogCode.EventsRejected, $"server rejected {n} event(s) as invalid; moved to quarantine: {AgentLog.Truncate(rej.ToString())}");
         }
         if (!hasLists) foreach (var e in sent) ids.Add(e.clientEventId);
         return ids;
