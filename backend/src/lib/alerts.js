@@ -108,7 +108,7 @@ export async function notifyAlert(alert, { type = alert.type, now = new Date(), 
   const ctx = await alertContext(alert);
   const mail = renderAlert(type, { ...ctx, now });
   const n = type === 'DEVICE_RECOVERED' ? 'recovered' : alert.notifyCount + 1;
-  const result = await sendEmail({ to: recipients, ...mail, tags: ['alert', type], idempotencyKey: `alert:${alert.id}:${n}` });
+  const result = await sendEmail({ to: recipients, ...mail, tags: ['alert', type], idempotencyKey: `alert:${alert.id}:${n}`, template: `alert:${type}`, alertId: alert.id, organisationId: alert.organisationId });
   if (type !== 'DEVICE_RECOVERED') {
     await prisma.alert.update({ where: { id: alert.id }, data: { lastNotifiedAt: now, notifyCount: { increment: 1 } } });
   }

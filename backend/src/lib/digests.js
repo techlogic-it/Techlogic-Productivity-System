@@ -210,7 +210,7 @@ export async function sendDigest({ org, setting, type, to, skipEmpty = false }) 
   const model = { orgName: org.name, periodLabel, ...digest, noActivity };
   const recipients = to ? (Array.isArray(to) ? to : [to]) : await recipientsFor(org.id, setting);
   const subject = `${type === 'weekly' ? 'Weekly' : 'Daily'} productivity — ${org.name} — ${periodLabel}`;
-  return sendEmail({ to: recipients, subject, html: renderHtml(model), text: plainText(model) });
+  return sendEmail({ to: recipients, subject, html: renderHtml(model), text: plainText(model), tags: ['digest', type], template: `digest-${type}`, organisationId: org.id });
 }
 
 // Scheduler tick — send any due daily/weekly digests, each in its org's timezone,

@@ -61,7 +61,7 @@ async function sendSummary(organisationId, alerts, now, kind = 'summary') {
   const to = await summaryRecipients(organisationId, alerts);
   if (!to.length) return;
   const mail = renderSummary(ctx, items);
-  await sendEmail({ to, ...mail, tags: ['alert', kind], idempotencyKey: `alert-${kind}:${organisationId}:${alerts.map((a) => a.id).sort().join(',')}:${alerts.map((a) => a.notifyCount).join(',')}` });
+  await sendEmail({ to, ...mail, tags: ['alert', kind], template: `alert-${kind.split(':')[0]}`, organisationId, idempotencyKey: `alert-${kind}:${organisationId}:${alerts.map((a) => a.id).sort().join(',')}:${alerts.map((a) => a.notifyCount).join(',')}` });
   await prisma.alert.updateMany({ where: { id: { in: alerts.map((a) => a.id) } }, data: { notifyPending: false, lastNotifiedAt: now } });
   for (const a of alerts) await prisma.alert.update({ where: { id: a.id }, data: { notifyCount: { increment: 1 } } });
   await logEmail(organisationId, kind, alerts.length, now);

@@ -19,6 +19,11 @@ Story E1 (PT-83). All product email (invites, password resets, digests, alerts) 
 | `MAIL_FROM_NAME` | `Techlogic Productivity` | Display name |
 | `MAIL_REPLY_TO` | `support@techlogicservices.co.uk` | Where replies go |
 | `RESEND_API_KEY` | | Optional fallback, used only when `BREVO_API_KEY` is not set |
+| `PORTAL_URL` | `https://productivity.techlogicservices.co.uk` | Base of the links in invite and password-reset emails (falls back to `FRONTEND_URL`) |
+
+## Email log (E7)
+
+Every email is logged in `EmailLog`, one row per recipient: template (`invite`, `password-reset`, `digest-daily`, `alert:AGENT_SILENT`, ...), company, related alert, Brevo message id and status (`QUEUED`, `SENT` once Brevo accepts it, `FAILED`, or `LOGGED` in log mode). Techlogic staff search it in the portal under **Email log**. Invites and password resets are emailed; the portal still shows the link as a fallback.
 
 The server logs `[email] provider: brevo` at startup when configured.
 

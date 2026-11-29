@@ -87,7 +87,7 @@ export default function PortalProviderUsers() {
     try {
       const payload = { ...form, organisationIds: form.role === 'PROVIDER_ADMIN' ? [] : form.organisationIds };
       const { data } = await portalApi.post('/orgs/provider/users', payload);
-      if (data.inviteToken) setSecret({ label: `Invite link for ${data.user.email} — send it so they set a password`, value: inviteLink(data.inviteToken) });
+      if (data.inviteToken) setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Invite link for ${data.user.email} — send it so they set a password`, value: inviteLink(data.inviteToken) });
       setForm(EMPTY); setShowNew(false); load();
     } catch (e) { setError(e.response?.data?.error || 'Could not create provider user'); }
   };
@@ -114,7 +114,7 @@ export default function PortalProviderUsers() {
   };
   const resetLink = async (u) => {
     const { data } = await portalApi.post(`/orgs/provider/users/${u.id}/invite`);
-    setSecret({ label: `Reset link for ${u.email} — send it so they set a new password`, value: inviteLink(data.inviteToken) });
+    setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Reset link for ${u.email} — send it so they set a new password`, value: inviteLink(data.inviteToken) });
   };
 
   const input = 'rounded-lg border border-gray-300 px-3 py-2 text-sm';

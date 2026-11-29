@@ -127,7 +127,7 @@ export async function runNotMonitoredAlerts({ now = new Date(), send = sendEmail
     const mail = renderAlertEmail(rows[0].organisation?.name || 'Your company', rows, process.env.FRONTEND_URL);
     if (to.length) {
       try {
-        await send({ to, ...mail });
+        await send({ to, ...mail, tags: ['alert', 'EMPLOYEE_NOT_MONITORED'], template: 'alert:EMPLOYEE_NOT_MONITORED', organisationId: orgId });
         sent++;
       } catch (e) {
         console.error(`[not-monitored] alert email to org ${orgId} failed: ${e.message}`);

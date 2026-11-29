@@ -2,6 +2,7 @@ import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
 import prisma from '../prisma.js';
+import { sendInviteEmail, sendResetEmail } from '../lib/account-emails.js';
 import { openWhere } from '../lib/not-monitored.js';
 import { buildInstallerBat } from '../lib/installer.js';
 import {
@@ -701,12 +702,15 @@ router.post(
       },
     });
     // The invitee sets their password via POST /api/portal/auth/accept-invite.
-    // No email transport yet, so always return the token: the admin copies the
-    // invite link from the portal and delivers it. Single-use, 7-day expiry, and
-    // only its hash is stored.
+    // E7: the invite is emailed (and logged in EmailLog); the token is still
+    // returned so the admin can copy the link if the email does not arrive.
+    // Single-use, 7-day expiry, and only its hash is stored.
+    const org = await prisma.organisation.findUnique({ where: { id: req.params.id }, select: { name: true } });
+    const mail = await sendInviteEmail(user, token, org?.name);
     res.status(201).json({
       user: publicPortalUser(user),
       inviteToken: token,
+      ...mail,
     });
   }),
 );
@@ -819,7 +823,10 @@ router.post(
         invitedAt: new Date(),
       },
     });
-    res.json({ user: publicPortalUser(user), inviteToken: token });
+    // E7: email it too. A user who already has a password gets the reset wording.
+    const org = await prisma.organisation.findUnique({ where: { id: req.params.id }, select: { name: true } });
+    const mail = user.passwordHash ? await sendResetEmail(user, token) : await sendInviteEmail(user, token, org?.name);
+    res.json({ user: publicPortalUser(user), inviteToken: token, ...mail });
   }),
 );
 
@@ -894,7 +901,8 @@ router.post(
     });
     await setProviderAssignments(user.id, role, req.body?.organisationIds);
     const full = await prisma.portalUser.findUnique({ where: { id: user.id }, include: { providerAssignments: { select: { organisationId: true } } } });
-    res.status(201).json({ user: providerUserView(full), inviteToken: token });
+    const mail = await sendInviteEmail(user, token, null); // E7
+    res.status(201).json({ user: providerUserView(full), inviteToken: token, ...mail });
   }),
 );
 
@@ -942,7 +950,8 @@ router.post(
       where: { id: target.id },
       data: { inviteTokenHash: hashInviteToken(token), inviteExpiresAt: new Date(Date.now() + INVITE_TTL_MS), invitedAt: new Date() },
     });
-    res.json({ user: publicPortalUser(target), inviteToken: token });
+    const mail = target.passwordHash ? await sendResetEmail(target, token) : await sendInviteEmail(target, token, null); // E7
+    res.json({ user: publicPortalUser(target), inviteToken: token, ...mail });
   }),
 );
 

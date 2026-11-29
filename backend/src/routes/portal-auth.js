@@ -2,6 +2,7 @@ import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
 import prisma from '../prisma.js';
+import { sendResetEmail } from '../lib/account-emails.js';
 import {
   authenticatePortal,
   hashPassword,
@@ -152,7 +153,8 @@ router.post(
           inviteExpiresAt: new Date(Date.now() + INVITE_TTL_MS),
         },
       });
-      // TODO(Phase 3): send `token` via the org's email transport instead.
+      // E7: emailed through the outbox and logged in EmailLog.
+      await sendResetEmail(user, token);
       if (process.env.NODE_ENV !== 'production') devToken = token;
     }
 
