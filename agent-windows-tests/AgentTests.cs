@@ -116,4 +116,8 @@ public class VersionTests
 {
     [Fact]
     public void Version_has_expected_shape() => Assert.Matches(@"^win-\d+\.\d+\.\d+$", AgentInfo.Version);
+
+    [Fact]
+    public void Version_comes_from_the_assembly() =>
+        Assert.Equal("win-" + typeof(AgentInfo).Assembly.GetName().Version!.ToString(3), AgentInfo.Version);
 }

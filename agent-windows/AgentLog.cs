@@ -204,6 +204,18 @@ internal static class LogCode
 
 internal static class AgentInfo
 {
-    // Single source for the version sent to the server and written to the log.
-    public const string Version = "win-0.8.2";
+    // F6: the version is defined once, as <Version> in ProductivityAgent.csproj
+    // (CI sets it from the release tag), and read here from the assembly. It is
+    // what enrol, ingest, heartbeat and the log report, so the portal always
+    // shows the version really running.
+    public static readonly string Version = "win-" + Read();
+
+    private static string Read()
+    {
+        var asm = typeof(AgentInfo).Assembly;
+        var info = (System.Reflection.AssemblyInformationalVersionAttribute?)Attribute.GetCustomAttribute(asm, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
+        var v = info?.InformationalVersion ?? asm.GetName().Version?.ToString(3) ?? "0.0.0";
+        var plus = v.IndexOf('+'); // strip the "+commit" suffix the SDK adds
+        return plus >= 0 ? v[..plus] : v;
+    }
 }

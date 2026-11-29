@@ -4,7 +4,7 @@ Story F2 (PT-11). Releases are built, tested, signed and published by GitHub Act
 
 ## Release a new agent version
 
-1. Bump `AgentInfo.Version` in `agent-windows/AgentLog.cs` (for example `win-0.9.0`) in a PR, and merge it.
+1. Optional: bump `<Version>` in `agent-windows/ProductivityAgent.csproj` so local builds match (F6). The release itself takes its version from the tag.
 2. Tag the merge commit and push the tag:
    ```
    git tag agent-v0.9.0
@@ -12,7 +12,7 @@ Story F2 (PT-11). Releases are built, tested, signed and published by GitHub Act
    ```
 3. The workflow then:
    - runs the agent unit tests (`agent-windows-tests`); **a failing test stops the release**;
-   - checks the tag matches `AgentInfo.Version`; a mismatch stops the release;
+   - takes the version from the tag (`agent-v0.9.0` builds `win-0.9.0`), so every released exe reports the tag's version (F6);
    - publishes the self-contained single-file exe;
    - signs it with Azure Trusted Signing and verifies the signature (once F1 secrets are set; until then the release notes say "Unsigned build");
    - writes `ProductivityAgent.exe.sha256`;
