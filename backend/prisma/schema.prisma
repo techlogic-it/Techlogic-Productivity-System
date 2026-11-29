@@ -354,6 +354,26 @@ model AlertEmailLog {
   @@index([organisationId, at])
 }
 
+// Result of every installer run (F3), success or failure, so a PC that never
+// starts reporting is visible on day one.
+model InstallReport {
+  id               String   @id @default(uuid())
+  organisationId   String
+  deviceName       String
+  userName         String?
+  domain           String?
+  result           String // success | failed
+  errorCode        String?
+  error            String?
+  warnings         String?
+  installerVersion String?
+  ip               String?
+  createdAt        DateTime @default(now())
+
+  @@index([organisationId, createdAt])
+  @@index([organisationId, deviceName])
+}
+
 enum DeviceDisabledReason {
   BY_ADMIN
   PERSON_REMOVED
