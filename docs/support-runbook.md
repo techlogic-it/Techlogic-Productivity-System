@@ -110,6 +110,7 @@ All network codes mean the agent is still recording; activity is spooled and upl
 | `ACTIVITY_GAP` (Info) | A gap was found (sleep, clock change, or no sample) and the open activity was closed so the gap is not counted | Lid closed; hibernate; clock changed | None: this is correct behaviour | Many gaps a day on a PC that never sleeps |
 | `SCREENSHOT_CAPTURE_FAILED` | Screenshot could not be taken | Locked screen; no desktop session (RDP disconnected); secure desktop | None for locked or disconnected sessions | Fails while the user is active |
 | `SCREENSHOT_UPLOAD_FAILED` | Screenshot upload failed | Network; storage misconfigured for the company (HTTP 503); image too large (413) | 503: check the company's screenshot storage in Settings. Network: see above | 503 with storage configured |
+| `HEARTBEAT` | The 5-minute health report (D1) failed; logged on the 1st and about hourly while failing. Activity is still recorded | Same causes as the network codes; the line shows which | Fix the network cause. The portal shows the device as SILENT once heartbeats stop for 30 min in working hours | Heartbeats fail while uploads work |
 | `WORKTRACKER_FAILED` | The work-tracker widget could not load or save data | Network; policy just changed | Usually recovers on the next action; restart the agent if the widget is stuck | Widget unusable after a restart |
 
 ### Server answers the agent may log

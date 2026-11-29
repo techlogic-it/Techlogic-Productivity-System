@@ -119,6 +119,10 @@ internal static class Program
             using var cts = new CancellationTokenSource();
             var bootstrap = Task.Run(() => ManageConnection(cfg, state, id, policy, auth, cts.Token));
             var backgroundLoop = Task.Run(() => SuperviseBackgroundLoop(agent, policy, cts.Token));
+            // D1: health report every 5 min and on state changes.
+            var heartbeat = new Heartbeat(cfg, state, auth, agent);
+            agent.Heartbeat = heartbeat;
+            _ = Task.Run(() => heartbeat.Run(cts.Token));
 
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (_, e) => AgentLog.Error(LogCode.WorkTrackerFailed, "work-tracker widget error", e.Exception);
@@ -213,7 +217,7 @@ internal static class Program
                                 AgentLog.Info(LogCode.Policy, $"policy applied{(attempt > 0 ? $" after {attempt + 1} attempts" : "")}: {after}");
                             else if (before != after)
                                 AgentLog.Info(LogCode.Policy, $"policy changed: {after} (was: {before})");
-                            if (!policyLoaded || before != after)
+                            if (!policyLoaded || before != after || policy.Current.Version != fetched.Version)
                             {
                                 policy.Set(fetched);
                                 state.LastPolicy = fetched;
@@ -426,6 +430,7 @@ internal static class Program
             auth.MarkAccepted();
             using var doc = JsonDocument.Parse(text);
             var p = doc.RootElement.GetProperty("policy");
+            if (doc.RootElement.TryGetProperty("policyVersion", out var pv) && pv.ValueKind == JsonValueKind.String) policy.Version = pv.GetString();
             if (p.TryGetProperty("sampleIntervalSec", out var s)) policy.SampleIntervalSec = s.GetInt32();
             if (p.TryGetProperty("idleThresholdSec", out var it)) policy.IdleThresholdSec = it.GetInt32();
             if (p.TryGetProperty("uploadIntervalSec", out var u)) policy.UploadIntervalSec = u.GetInt32();
@@ -609,6 +614,11 @@ internal sealed class Agent
     private readonly string _sessionSpool;
     private readonly List<SessionEventRecord> _sessionPending = new(); // only if the file could not be written
     private int _agentStopRecorded;
+    // D1 heartbeat inputs.
+    public Heartbeat? Heartbeat { get; set; }
+    private volatile bool _locked, _notMonitored;
+    private DateTime? _lastUploadAt;
+    private volatile string? _lastScreenshotError;
 
     public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth)
     {
@@ -662,7 +672,43 @@ internal sealed class Agent
             Microsoft.Win32.SessionSwitchReason.SessionLogoff => SessionType.Logout,
             _ => null,
         };
-        if (type is not null) RecordSession(type);
+        if (reason == Microsoft.Win32.SessionSwitchReason.SessionLock) _locked = true;
+        if (reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) _locked = false;
+        if (type is not null) { RecordSession(type); Heartbeat?.Wake(); }
+    }
+
+    // What the heartbeat reports (D1). Field names are the server's contract.
+    public object HealthSnapshot()
+    {
+        var policy = _policy.Current;
+        List<Event> spooled;
+        try { spooled = Spool.ReadAll(_cfg.SpoolPath); } catch { spooled = new(); }
+        var oldest = spooled.Count > 0 && DateTime.TryParse(spooled[0].startTime, null, System.Globalization.DateTimeStyles.RoundtripKind, out var o) ? o.ToUniversalTime().ToString("O") : null;
+        var (code, message, at) = AgentHealth.LastLogged;
+        string sessionState = _locked ? "locked" : Capture.GetIdleSeconds() >= policy.IdleThresholdSec ? "idle" : "active";
+        return new
+        {
+            agentVersion = AgentInfo.Version,
+            osVersion = Environment.OSVersion.VersionString,
+            uptimeSec = (long)(DateTime.UtcNow - AgentHealth.StartedAt).TotalSeconds,
+            processRestarts = AgentHealth.LoopRestarts,
+            sessionState,
+            lastUploadAt = _lastUploadAt?.ToString("O"),
+            spoolCount = spooled.Count,
+            spoolOldestAt = oldest,
+            quarantinedCount = 0, // B5
+            lastErrorType = code,
+            lastErrorMessage = message,
+            lastErrorAt = at?.ToString("O"),
+            consecutiveFailures = _uploadFailures,
+            proxyDetected = AgentHttp.DescribeRoute(_cfg.ServerUrl).StartsWith("via proxy"),
+            sentAt = DateTime.UtcNow.ToString("O"),
+            policyVersion = policy.Version,
+            widgetShown = policy.WorkTrackerEnabled,
+            screenshotsEnabled = policy.CollectScreenshots,
+            lastScreenshotError = _lastScreenshotError,
+            notMonitored = _notMonitored,
+        };
     }
 
     public bool HasToken => !string.IsNullOrEmpty(_state.AgentToken);
@@ -906,6 +952,9 @@ internal sealed class Agent
             _auth.MarkAccepted();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
+            _notMonitored = doc.RootElement.TryGetProperty("notMonitored", out var nm) && nm.ValueKind == JsonValueKind.True;
+            _lastUploadAt = DateTime.UtcNow;
+            if (_uploadFailures > 0) Heartbeat?.Wake(); // recovered
             if (sessions.Count > 0)
             {
                 // Rejected session events (C2) are not retried: they would be rejected again.
@@ -937,6 +986,7 @@ internal sealed class Agent
         {
             PutBack(spool: true);
             _uploadFailures++;
+            if (_uploadFailures == 1) Heartbeat?.Wake(); // started failing
             // Log the first failure and then every 10th, so a long outage does not flood the log.
             if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
                 AgentLog.Warn(LogCode.For(ex, LogCode.Offline), $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept for retry", ex);
@@ -1033,10 +1083,15 @@ internal sealed class Agent
             var text = await res.Content.ReadAsStringAsync();
             if (_auth.Handle(res.StatusCode, text, "screenshot")) return;
             if (!res.IsSuccessStatusCode)
+            {
+                _lastScreenshotError = LogCode.ScreenshotUploadFailed;
                 AgentLog.Warn(LogCode.ScreenshotUploadFailed, $"screenshot upload returned HTTP {(int)res.StatusCode}: {AgentLog.Truncate(text)}");
+            }
+            else _lastScreenshotError = null;
         }
         catch (Exception ex)
         {
+            _lastScreenshotError = LogCode.For(ex, LogCode.ScreenshotUploadFailed);
             AgentLog.Warn(LogCode.For(ex, LogCode.ScreenshotUploadFailed), "screenshot upload failed", ex);
         }
     }

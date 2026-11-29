@@ -15,6 +15,15 @@ internal static class AgentHealth
     public static string? LastError { get { lock (Gate) return _lastError; } }
     public static DateTime? LastErrorAt { get { lock (Gate) return _lastErrorAt; } }
 
+    // D1: the most recent WARN/ERROR log line, reported in the heartbeat.
+    private static string? _lastLoggedCode, _lastLoggedMessage;
+    private static DateTime? _lastLoggedAt;
+    public static (string? code, string? message, DateTime? at) LastLogged { get { lock (Gate) return (_lastLoggedCode, _lastLoggedMessage, _lastLoggedAt); } }
+    public static void NoteLogged(string code, string message)
+    {
+        lock (Gate) { _lastLoggedCode = code; _lastLoggedMessage = message; _lastLoggedAt = DateTime.UtcNow; }
+    }
+
     public static int RecordLoopRestart(Exception ex)
     {
         lock (Gate)

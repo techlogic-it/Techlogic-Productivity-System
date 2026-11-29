@@ -93,6 +93,7 @@ internal static class AgentLog
     private static void Write(string level, string code, string message, Exception? ex)
     {
         var line = $"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level,-5} {AgentInfo.Version} {code} {OneLine(message)}";
+        if (level is "WARN" or "ERROR") AgentHealth.NoteLogged(code, Truncate(OneLine(ex is null ? message : $"{message} ({Describe(ex)})"), 300));
         if (ex is not null)
         {
             line += $" ({Describe(ex)})";
@@ -181,6 +182,7 @@ internal static class LogCode
     public const string WorkTrackerFailed = "WORKTRACKER_FAILED";
     public const string Power = "POWER";
     public const string Session = "SESSION";
+    public const string Heartbeat = "HEARTBEAT";
     public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";

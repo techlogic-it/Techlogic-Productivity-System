@@ -1,0 +1,92 @@
+using System.Net;
+using System.Text.Json;
+
+namespace ProductivityAgent;
+
+// Story D1: reports the agent's health every 5 minutes, and straight away
+// on a state change (lock, unlock, sign-out, upload failing or recovering).
+// It is a small request separate from activity uploads, so it still tells
+// the server what is wrong when uploads fail. The response is the control
+// channel: refresh policy now, device re-enabled, (later) diagnostics and
+// updates.
+internal sealed class Heartbeat
+{
+    public static readonly TimeSpan Interval = DeviceAuth.Scaled(TimeSpan.FromMinutes(5));
+    private static readonly TimeSpan MinGap = DeviceAuth.Scaled(TimeSpan.FromSeconds(30));
+
+    private readonly Config _cfg;
+    private readonly AgentState _state;
+    private readonly DeviceAuth _auth;
+    private readonly Agent _agent;
+    private readonly SemaphoreSlim _wake = new(0);
+    private DateTime _lastSent = DateTime.MinValue;
+    private int _failures;
+
+    public Heartbeat(Config cfg, AgentState state, DeviceAuth auth, Agent agent)
+    { _cfg = cfg; _state = state; _auth = auth; _agent = agent; }
+
+    // Ask for an early heartbeat (state changed). Cheap and thread-safe.
+    public void Wake() { if (_wake.CurrentCount == 0) _wake.Release(); }
+
+    public async Task Run(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try { await _wake.WaitAsync(Interval, token); }
+            catch (OperationCanceledException) { return; }
+
+            // A burst of state changes sends one heartbeat, not ten.
+            var since = DateTime.UtcNow - _lastSent;
+            if (since < MinGap)
+            {
+                try { await Task.Delay(MinGap - since, token); } catch (OperationCanceledException) { return; }
+            }
+            await SendOnce();
+        }
+    }
+
+    public async Task SendOnce()
+    {
+        if (string.IsNullOrEmpty(_state.AgentToken) || _auth.Mode == DeviceMode.Retired) return;
+        _lastSent = DateTime.UtcNow;
+        try
+        {
+            var body = JsonSerializer.Serialize(_agent.HealthSnapshot());
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/heartbeat") { Content = Program.Json(body) };
+            req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
+            using var res = await AgentHttp.SendAsync(req);
+            var text = await res.Content.ReadAsStringAsync();
+            if (_auth.Handle(res.StatusCode, text, "heartbeat")) return;
+            if (!res.IsSuccessStatusCode)
+            {
+                Failed($"HTTP {(int)res.StatusCode}", null);
+                return;
+            }
+            if (_failures > 0) AgentLog.Info(LogCode.Heartbeat, $"heartbeat recovered after {_failures} failure(s)");
+            _failures = 0;
+
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            var status = root.TryGetProperty("status", out var s) ? s.GetString() : null;
+            if (status == "ACTIVE") _auth.MarkAccepted(); // re-enabled: resume now, not at the next 15 min probe
+            else if (status == "DISABLED") _auth.Handle(HttpStatusCode.Forbidden, "{\"code\":\"device_disabled\"}", "heartbeat");
+            if (root.TryGetProperty("refreshPolicy", out var rp) && rp.ValueKind == JsonValueKind.True)
+            {
+                AgentLog.Info(LogCode.Policy, "server says the policy changed, refreshing now");
+                _auth.RequestRefresh();
+            }
+            AgentLog.Debug(LogCode.Heartbeat, "heartbeat sent");
+        }
+        catch (Exception ex) { Failed(null, ex); }
+    }
+
+    private void Failed(string? what, Exception? ex)
+    {
+        _failures++;
+        if (_failures == 1 || _failures % 12 == 0) // about once an hour while failing
+        {
+            if (ex is not null) AgentLog.Warn(LogCode.For(ex, LogCode.Heartbeat), $"heartbeat failed ({_failures} in a row)", ex);
+            else AgentLog.Warn(LogCode.Heartbeat, $"heartbeat failed: {what} ({_failures} in a row)");
+        }
+    }
+}
