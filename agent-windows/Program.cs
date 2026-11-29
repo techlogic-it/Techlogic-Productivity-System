@@ -161,7 +161,7 @@ internal static class Program
             Application.ThreadException += (_, e) => AgentLog.Error(LogCode.WorkTrackerFailed, "work-tracker widget error", e.Exception);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (var context = new AgentAppContext(cfg, state, id, policy))
+            using (var context = new AgentAppContext(cfg, state, id, policy, agent, args))
             {
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; context.ExitThread(); };
                 AgentLog.Info(LogCode.Startup, "running: capture started, enrolment and policy continue in the background");
@@ -549,6 +549,7 @@ internal static class Program
             if (p.TryGetProperty("collectScreenshots", out var cs)) policy.CollectScreenshots = cs.GetBoolean();
             if (p.TryGetProperty("screenshotIntervalSec", out var si)) policy.ScreenshotIntervalSec = si.GetInt32();
             if (p.TryGetProperty("workTrackerEnabled", out var wt)) policy.WorkTrackerEnabled = wt.GetBoolean();
+            if (p.TryGetProperty("showTrayIcon", out var sti) && sti.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.ShowTrayIcon = sti.GetBoolean(); // A12/H5
             if (p.TryGetProperty("debugLogging", out var dl) && dl.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.DebugLogging = dl.GetBoolean();
         }
         catch (Exception ex)
@@ -641,12 +642,16 @@ internal sealed class AgentAppContext : ApplicationContext
     private readonly Identity _id;
     private readonly Control _ui = new();
     private WorkTrackerForm? _widget;
+    private readonly TrayIcon _tray; // A12
 
-    public AgentAppContext(Config cfg, AgentState state, Identity id, PolicyHolder policy)
+    public AgentAppContext(Config cfg, AgentState state, Identity id, PolicyHolder policy, Agent agent, string[] args)
     {
         _cfg = cfg; _state = state; _id = id;
         _ui.CreateControl(); // window handle on this (UI) thread, used to marshal from background threads
         _ = _ui.Handle;
+        _policyCurrent = () => policy.Current;
+        _tray = new TrayIcon(() => agent, policy, ShowWidget, args);
+        policy.Changed += p => { try { _ui.BeginInvoke(() => _tray.ApplyPolicy(p)); } catch { /* shutting down */ } };
         policy.Changed += p =>
         {
             try { _ui.BeginInvoke(() => Apply(p)); }
@@ -680,6 +685,22 @@ internal sealed class AgentAppContext : ApplicationContext
 
     private bool _closingWidget;
 
+    // A12: the tray icon reopens the widget the user closed (it was only
+    // hidden, so running tasks are intact), or creates it if it never opened.
+    private void ShowWidget()
+    {
+        if (_widget is { IsDisposed: false } w)
+        {
+            w.Show();
+            if (w.WindowState == FormWindowState.Minimized) w.WindowState = FormWindowState.Normal;
+            w.Activate();
+            return;
+        }
+        Apply(_policyCurrent());
+    }
+
+    private Func<Policy> _policyCurrent = () => Policy.Default();
+
     private async Task CloseWidget(WorkTrackerForm w)
     {
         try
@@ -693,7 +714,7 @@ internal sealed class AgentAppContext : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _widget?.Dispose(); _ui.Dispose(); }
+        if (disposing) { _tray.Dispose(); _widget?.Dispose(); _ui.Dispose(); }
         base.Dispose(disposing);
     }
 }
@@ -862,6 +883,11 @@ internal sealed class Agent
     }
 
     public void WriteHealthFile(string reason) => HealthFile.Write(_cfg, _state, reason);
+
+    // A12: what the tray icon shows.
+    private DateTime? _offlineSince;
+    public (string status, string detail) TrayStatus(DateTime nowLocal) =>
+        TrayIcon.Describe(Mode, _notMonitored, HasToken, _lastUploadAt?.ToLocalTime(), _uploadFailures > 0 ? _offlineSince?.ToLocalTime() : null);
 
     // What the heartbeat reports (D1). Field names are the server's contract.
     public object HealthSnapshot()
@@ -1240,7 +1266,7 @@ internal sealed class Agent
         catch (Exception ex)
         {
             _uploadFailures++;
-            if (_uploadFailures == 1) Heartbeat?.Wake(); // started failing
+            if (_uploadFailures == 1) { Heartbeat?.Wake(); _offlineSince = DateTime.UtcNow; } // started failing
             // Log the first failure and then every 10th, so a long outage does not flood the log.
             if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
                 AgentLog.Warn(LogCode.For(ex, LogCode.Offline), $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept on disk for retry", ex);
