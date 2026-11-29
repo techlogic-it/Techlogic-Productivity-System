@@ -279,45 +279,80 @@ internal static class Program
         }
     }
 
+    // A7: sampling, uploading and screenshots run as three independent loops,
+    // so a slow upload (up to 60 s on a throttled link) never delays a sample.
+    // The sampler keeps a fixed rhythm (next tick = previous tick + interval);
+    // the uploader and screenshot loops are separate tasks. All three share the
+    // thread-safe Agent (buffer and spool under locks, one upload at a time).
     private static async Task RunBackgroundLoop(Agent agent, PolicyHolder policy, CancellationToken token)
     {
-        Guard("sample", agent.SampleOnce);
-        var lastUpload = DateTime.UtcNow;
-        var lastScreenshot = DateTime.MinValue; // MinValue so the first capture fires promptly, not after a full interval
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var uploader = Task.Run(() => UploadLoop(agent, policy, stop.Token));
+        var screenshots = Task.Run(() => ScreenshotLoop(agent, policy, stop.Token));
         try
         {
-            while (!token.IsCancellationRequested)
-            {
-                var p = policy.Current; // re-read every cycle so a policy that arrives later takes effect
-                try { await Task.Delay(Math.Max(1, p.SampleIntervalSec) * 1000, token); }
-                catch (TaskCanceledException) { break; }
-
-                // Disabled or retired (A2): capture nothing until re-enabled.
-                if (agent.Mode != DeviceMode.Active)
-                {
-                    agent.DiscardCurrent();
-                    continue;
-                }
-
-                // Each step is isolated: a failed upload must not stop sampling,
-                // and a failed sample must not stop the next one.
-                Guard("sample", agent.SampleOnce);
-                if ((DateTime.UtcNow - lastUpload).TotalSeconds >= p.UploadIntervalSec)
-                {
-                    await GuardAsync("upload", agent.Flush);
-                    lastUpload = DateTime.UtcNow;
-                }
-                if (p.CollectScreenshots && agent.HasToken && (DateTime.UtcNow - lastScreenshot).TotalSeconds >= p.ScreenshotIntervalSec)
-                {
-                    await GuardAsync("screenshot", agent.CaptureAndUploadScreenshot);
-                    lastScreenshot = DateTime.UtcNow;
-                }
-            }
+            await SampleLoop(agent, policy, stop.Token);
         }
         finally
         {
+            stop.Cancel();
+            try { await Task.WhenAll(uploader, screenshots); } catch (OperationCanceledException) { }
             // Final flush on the way out, whether cancelled or faulted.
             await GuardAsync("final upload", agent.Flush);
+        }
+    }
+
+    private static async Task SampleLoop(Agent agent, PolicyHolder policy, CancellationToken token)
+    {
+        Guard("sample", agent.SampleOnce);
+        var next = DateTime.UtcNow;
+        while (!token.IsCancellationRequested)
+        {
+            var interval = TimeSpan.FromSeconds(Math.Max(1, policy.Current.SampleIntervalSec)); // re-read: policy can change (A6)
+            next += interval;
+            var wait = next - DateTime.UtcNow;
+            if (wait < TimeSpan.Zero)
+            {
+                // Fell behind (PC was busy or asleep): restart the rhythm from now
+                // instead of firing a burst of catch-up samples.
+                next = DateTime.UtcNow;
+                wait = TimeSpan.Zero;
+            }
+            try { await Task.Delay(wait, token); }
+            catch (TaskCanceledException) { break; }
+
+            // Disabled or retired (A2): capture nothing until re-enabled.
+            if (agent.Mode != DeviceMode.Active)
+            {
+                agent.DiscardCurrent();
+                continue;
+            }
+            Guard("sample", agent.SampleOnce);
+        }
+    }
+
+    private static async Task UploadLoop(Agent agent, PolicyHolder policy, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try { await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, policy.Current.UploadIntervalSec)), token); }
+            catch (TaskCanceledException) { break; }
+            await GuardAsync("upload", agent.Flush);
+        }
+    }
+
+    private static async Task ScreenshotLoop(Agent agent, PolicyHolder policy, CancellationToken token)
+    {
+        var last = DateTime.MinValue; // first capture fires promptly once screenshots are on
+        while (!token.IsCancellationRequested)
+        {
+            try { await Task.Delay(TimeSpan.FromSeconds(5), token); }
+            catch (TaskCanceledException) { break; }
+            var p = policy.Current;
+            if (!p.CollectScreenshots || !agent.HasToken || agent.Mode != DeviceMode.Active) continue;
+            if ((DateTime.UtcNow - last).TotalSeconds < p.ScreenshotIntervalSec) continue;
+            last = DateTime.UtcNow;
+            await GuardAsync("screenshot", agent.CaptureAndUploadScreenshot);
         }
     }
 
@@ -725,6 +760,7 @@ internal sealed class Agent
     {
 #if DEBUG
         TestFaults.MaybeThrow("sample");
+        if (Environment.GetEnvironmentVariable("AGENT_TEST_LOG_SAMPLES") == "1") AgentLog.Info("SAMPLE", "sample taken"); // A7 rhythm test
 #endif
         var fg = Capture.GetForeground();
         var policy = _policy.Current;
