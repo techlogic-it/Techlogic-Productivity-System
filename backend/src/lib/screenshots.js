@@ -7,7 +7,7 @@
 // null = platform), so images taken before a switch are still found afterwards.
 
 import crypto from 'crypto';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import prisma from '../prisma.js';
 import { encryptEnrollmentKey as encryptSecret, decryptEnrollmentKey as decryptSecret } from './enrollment.js';
@@ -31,6 +31,18 @@ const platform = platformClient && process.env.R2_BUCKET
 
 export function platformConfigured() {
   return !!platform;
+}
+
+// D7: is the platform bucket reachable? Not configured counts as fine
+// (screenshots are optional per deployment).
+export async function checkPlatformStorage() {
+  if (!platform) return { ok: true, detail: 'not configured' };
+  try {
+    await platform.client.send(new HeadBucketCommand({ Bucket: platform.bucket }), { abortSignal: AbortSignal.timeout(5_000) });
+    return { ok: true, detail: 'bucket reachable' };
+  } catch (e) {
+    return { ok: false, detail: `bucket unreachable: ${e.name || ''} ${e.message || ''}`.trim().slice(0, 200) };
+  }
 }
 
 // ── Per-company buckets ─────────────────────────────────────────────────────

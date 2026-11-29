@@ -133,6 +133,18 @@ Agents older than win-0.8.2 have no log and exit on several errors. Until each P
 
 Best fix for all of these: run the latest company installer on the PC. It keeps the device and spool.
 
+## Server health (D7)
+
+- `GET /healthz`: the process is up. Use it for the hosting platform's restart check.
+- `GET /readyz`: 200 when everything below passes, 503 otherwise, with a JSON `checks` object saying which part failed:
+  - `database`: `SELECT 1` within 3 seconds.
+  - `job:rollup`, `job:health`: last successful run in the last 15 minutes (from `JobRun`).
+  - `storage`: the platform screenshot bucket answers (passes when not configured).
+  - `email`: the Brevo API answers (passes in log mode).
+- **Uptime monitor (set up once, outside the code):** Better Stack or UptimeRobot, HTTP check on `https://<api host>/readyz` every 1 minute, alert after 1 failed check, notify Techlogic on-call by email and phone. That gives an alert within 2 minutes of the database going down.
+- **Platform incident:** if more than half of all monitored devices (at least 5, `PLATFORM_INCIDENT_MIN_DEVICES`) are SILENT at once, or the health job did not run for over 15 minutes (server outage), the server opens one `PLATFORM_INCIDENT` alert and emails `TECHLOGIC_ONCALL_EMAIL` (else `TECHLOGIC_SUPPORT_EMAIL`). All customer alert emails are held while it is open. It closes by itself 30 minutes after the condition clears; customer alerts for devices that recovered in the meantime are never sent.
+- What to check: `/readyz` output, the Jobs list (`JobRun`), the database, then the ingest logs. If customers report missing data after an incident, the agents' spools upload it when the server is back.
+
 ## Escalation
 
 - **Jira:** project PT, label `agent-support`. Include the company, PC name, Windows user, agent version (from the log), the portal state, and the zipped logs.

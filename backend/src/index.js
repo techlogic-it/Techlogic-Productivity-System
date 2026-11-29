@@ -22,6 +22,8 @@ import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
 import { markGapDayDirty } from './lib/data-gaps.js';
+import { checkReadiness } from './lib/readiness.js';
+import { assessPlatform, syncPlatformIncident, lastHealthOkAt } from './lib/platform-health.js';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -30,6 +32,17 @@ app.use(cors({ origin: process.env.FRONTEND_URL || true }));
 app.use(express.json({ limit: '5mb' }));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
+// D7: liveness (process up) and readiness (database, storage, email, jobs).
+// /readyz is polled every minute by the external uptime monitor.
+app.get('/healthz', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
+app.get('/readyz', async (req, res) => {
+  try {
+    const r = await checkReadiness();
+    res.status(r.httpStatus).json({ status: r.status, checks: r.checks, timestamp: new Date().toISOString() });
+  } catch (e) {
+    res.status(503).json({ status: 'fail', error: e.message });
+  }
+});
 
 // Agent plane (enrol / config / ingest / download) — per-device token, no Entra.
 app.use('/api/monitoring', monitoringRouter);
@@ -79,11 +92,14 @@ app.listen(PORT, () => {
   schedule('digests', 15 * 60_000, 60_000, () => runDigests());
   // Liveness (D2) then alerts (E2 checks, E3 dispatch and digest), every 5 min.
   schedule('health', 5 * 60_000, 45_000, async () => {
+    const previousOk = await lastHealthOkAt(); // D7: read before this run is recorded
     const liveness = await runLivenessMonitor();
+    // D7: mass silence or a server gap opens one PLATFORM_INCIDENT, which holds customer alerts.
+    const platform = await syncPlatformIncident(assessPlatform({ states: liveness.states, lastHealthOkAt: previousOk }));
     const checks = await runAlertChecks();
     const dispatch = await runAlertDispatch();
     const digest = await runAlertDigest();
-    return { liveness, checks, dispatch, digest };
+    return { liveness, platform, checks, dispatch, digest };
   });
   // Email outbox (E1): deliver queued emails every 30 s, with retries.
   schedule('email-outbox', 30_000, 10_000, () => runEmailOutbox());
