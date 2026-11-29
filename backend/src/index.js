@@ -17,6 +17,7 @@ import { runNotMonitoredAlerts } from './lib/not-monitored.js';
 import { runEmailOutbox, providerName } from './lib/email.js';
 import { runLivenessMonitor, onHealthStateChange } from './lib/liveness.js';
 import { runJob, pruneJobRuns } from './lib/jobs.js';
+import { enqueueWindow } from './lib/rollup-queue.js';
 import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
@@ -70,7 +71,7 @@ app.listen(PORT, () => {
   };
   const rollupMin = Number(process.env.MON_ROLLUP_INTERVAL_MIN) || 5;
   schedule('rollup', rollupMin * 60_000, 5_000, () => runMonitoringRollup());
-  schedule('retention', 24 * 3600_000, 15_000, async () => ({ ...(await runMonitoringRetention()), jobRuns: await pruneJobRuns() }));
+  schedule('retention', 24 * 3600_000, 15_000, async () => ({ ...(await runMonitoringRetention()), jobRuns: await pruneJobRuns(), rollupSweep: await enqueueWindow() }));
   schedule('screenshot-retention', 24 * 3600_000, 20_000, () => runScreenshotRetention());
   // Digests: runDigests sends each company's daily/weekly digest once, at its local send hour.
   schedule('digests', 15 * 60_000, 60_000, () => runDigests());
