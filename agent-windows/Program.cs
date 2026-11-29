@@ -64,7 +64,7 @@ internal static class Program
 
             using var cts = new CancellationTokenSource();
             var bootstrap = Task.Run(() => Bootstrap(cfg, state, id, policy, cts.Token));
-            var backgroundLoop = Task.Run(() => RunBackgroundLoop(agent, policy, cts.Token));
+            var backgroundLoop = Task.Run(() => SuperviseBackgroundLoop(agent, policy, cts.Token));
 
             Application.SetHighDpiMode(HighDpiMode.SystemAware);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -139,30 +139,83 @@ internal static class Program
         }
     }
 
-    private static async Task RunBackgroundLoop(Agent agent, PolicyHolder policy, CancellationToken token)
+    // Keeps the capture loop alive (A3). Each step inside the loop is already
+    // guarded; this catches anything that still escapes, logs it, waits 10 s
+    // and starts the loop again. Restarts are counted for the heartbeat (D1).
+    private static async Task SuperviseBackgroundLoop(Agent agent, PolicyHolder policy, CancellationToken token)
     {
-        agent.SampleOnce();
-        var lastUpload = DateTime.UtcNow;
-        var lastScreenshot = DateTime.MinValue; // MinValue so the first capture fires promptly, not after a full interval
         while (!token.IsCancellationRequested)
         {
-            var p = policy.Current; // re-read every cycle so a policy that arrives later takes effect
-            try { await Task.Delay(p.SampleIntervalSec * 1000, token); }
-            catch (TaskCanceledException) { break; }
-
-            agent.SampleOnce();
-            if ((DateTime.UtcNow - lastUpload).TotalSeconds >= p.UploadIntervalSec)
+            try
             {
-                await agent.Flush();
-                lastUpload = DateTime.UtcNow;
+                await RunBackgroundLoop(agent, policy, token);
+                return; // normal exit: cancelled at shutdown
             }
-            if (p.CollectScreenshots && agent.HasToken && (DateTime.UtcNow - lastScreenshot).TotalSeconds >= p.ScreenshotIntervalSec)
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex)
             {
-                await agent.CaptureAndUploadScreenshot();
-                lastScreenshot = DateTime.UtcNow;
+                var n = AgentHealth.RecordLoopRestart(ex);
+                AgentLog.Error(LogCode.LoopRestarted, $"capture loop faulted, restarting in 10s (restart {n})", ex);
+                try { await Task.Delay(TimeSpan.FromSeconds(10), token); }
+                catch (OperationCanceledException) { return; }
             }
         }
-        await agent.Flush();
+    }
+
+    private static async Task RunBackgroundLoop(Agent agent, PolicyHolder policy, CancellationToken token)
+    {
+        Guard("sample", agent.SampleOnce);
+        var lastUpload = DateTime.UtcNow;
+        var lastScreenshot = DateTime.MinValue; // MinValue so the first capture fires promptly, not after a full interval
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var p = policy.Current; // re-read every cycle so a policy that arrives later takes effect
+                try { await Task.Delay(Math.Max(1, p.SampleIntervalSec) * 1000, token); }
+                catch (TaskCanceledException) { break; }
+
+                // Each step is isolated: a failed upload must not stop sampling,
+                // and a failed sample must not stop the next one.
+                Guard("sample", agent.SampleOnce);
+                if ((DateTime.UtcNow - lastUpload).TotalSeconds >= p.UploadIntervalSec)
+                {
+                    await GuardAsync("upload", agent.Flush);
+                    lastUpload = DateTime.UtcNow;
+                }
+                if (p.CollectScreenshots && agent.HasToken && (DateTime.UtcNow - lastScreenshot).TotalSeconds >= p.ScreenshotIntervalSec)
+                {
+                    await GuardAsync("screenshot", agent.CaptureAndUploadScreenshot);
+                    lastScreenshot = DateTime.UtcNow;
+                }
+            }
+        }
+        finally
+        {
+            // Final flush on the way out, whether cancelled or faulted.
+            await GuardAsync("final upload", agent.Flush);
+        }
+    }
+
+    private static void Guard(string step, Action action)
+    {
+        try { action(); AgentHealth.StepSucceeded(step); }
+        catch (Exception ex) { LogStepError(step, ex); }
+    }
+
+    private static async Task GuardAsync(string step, Func<Task> action)
+    {
+        try { await action(); AgentHealth.StepSucceeded(step); }
+        catch (Exception ex) { LogStepError(step, ex); }
+    }
+
+    // Logs the first failure of a step and then every 20th in a row, so a
+    // persistent fault (one every 5 s) does not flood the log.
+    private static void LogStepError(string step, Exception ex)
+    {
+        var n = AgentHealth.StepFailed(step, ex);
+        if (n == 1 || n % 20 == 0)
+            AgentLog.Error(LogCode.LoopError, $"{step} failed ({n} in a row), continuing", ex);
     }
 
     private static async Task EnsureEnrolled(Config cfg, AgentState state, Identity id)
@@ -350,6 +403,7 @@ internal sealed class Agent
     private readonly List<Event> _buffer = new();
     private Segment? _current;
     private int _uploadFailures;
+    private int _spoolErrors;
 
     public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy)
     { _cfg = cfg; _state = state; _id = id; _policy = policy; }
@@ -358,6 +412,9 @@ internal sealed class Agent
 
     public void SampleOnce()
     {
+#if DEBUG
+        TestFaults.MaybeThrow("sample");
+#endif
         var fg = Capture.GetForeground();
         var policy = _policy.Current;
         var isIdle = Capture.GetIdleSeconds() >= policy.IdleThresholdSec;
@@ -394,16 +451,15 @@ internal sealed class Agent
         {
             // Not enrolled yet (A1): keep everything on disk until the background
             // enrolment succeeds, then the next flush uploads the backlog.
-            if (_buffer.Count > 0)
-            {
-                Spool.Append(_cfg.SpoolPath, _buffer);
-                AgentLog.Debug(LogCode.Offline, $"not enrolled yet, spooled {_buffer.Count} event(s)");
-                _buffer.Clear();
-            }
+            if (_buffer.Count > 0 && TrySpoolBuffer())
+                AgentLog.Debug(LogCode.Offline, "not enrolled yet, events spooled");
             return;
         }
         var maxBatch = _policy.Current.MaxBatchSize;
-        var pending = new List<Event>(Spool.ReadAll(_cfg.SpoolPath));
+        // If the spool is locked (antivirus, backup), upload just the in-memory
+        // events this time and leave the spool for a later flush (A3).
+        var spoolRead = TryReadSpool(out var spooled);
+        var pending = new List<Event>(spooled);
         pending.AddRange(_buffer);
         if (pending.Count == 0) return;
 
@@ -436,10 +492,16 @@ internal sealed class Agent
 
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : batch.Count;
-            Spool.Clear(_cfg.SpoolPath);
+            if (spoolRead)
+            {
+                // A failed clear only means some events are sent again; the server
+                // de-duplicates on clientEventId.
+                try { Spool.Clear(_cfg.SpoolPath); }
+                catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not clear the spool; events will be re-sent and de-duplicated", ex); }
+            }
             _buffer.Clear();
             _buffer.AddRange(pending.Skip(maxBatch));
-            if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed) { _state.Claimed = true; _state.Save(_cfg.StatePath); }
+            if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed) { _state.Claimed = true; Program.TrySaveState(_cfg, _state); }
             if (_uploadFailures > 0)
                 AgentLog.Info(LogCode.Upload, $"upload recovered after {_uploadFailures} failed attempt(s); uploaded {accepted} event(s)");
             else
@@ -448,12 +510,47 @@ internal sealed class Agent
         }
         catch (Exception ex)
         {
-            Spool.Append(_cfg.SpoolPath, _buffer);
-            _buffer.Clear();
+            TrySpoolBuffer();
             _uploadFailures++;
             // Log the first failure and then every 10th, so a long outage does not flood the log.
             if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
-                AgentLog.Warn(LogCode.Offline, $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) spooled for retry", ex);
+                AgentLog.Warn(LogCode.Offline, $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept for retry", ex);
+        }
+    }
+
+    // Moves the in-memory buffer to the spool. If the spool cannot be written
+    // (locked, disk full) the events stay in memory and are retried next flush.
+    private bool TrySpoolBuffer()
+    {
+        if (_buffer.Count == 0) return true;
+        try
+        {
+            Spool.Append(_cfg.SpoolPath, _buffer);
+            _buffer.Clear();
+            _spoolErrors = 0;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (++_spoolErrors == 1 || _spoolErrors % 20 == 0)
+                AgentLog.Warn(LogCode.SpoolLocked, $"could not write the spool, keeping {_buffer.Count} event(s) in memory", ex);
+            return false;
+        }
+    }
+
+    private bool TryReadSpool(out List<Event> events)
+    {
+        try
+        {
+            events = Spool.ReadAll(_cfg.SpoolPath);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (++_spoolErrors == 1 || _spoolErrors % 20 == 0)
+                AgentLog.Warn(LogCode.SpoolLocked, "could not read the spool, uploading in-memory events only", ex);
+            events = new List<Event>();
+            return false;
         }
     }
 
