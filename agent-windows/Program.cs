@@ -1178,7 +1178,8 @@ internal sealed class Agent
         if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed)
             employee["claimCode"] = _cfg.ClaimCode;
 
-        var body = JsonSerializer.Serialize(new { employee, events = pending, sessionEvents = sessions, agentVersion = AgentInfo.Version });
+        // B6: sentAt lets the server correct the times if this PC's clock is wrong.
+        var body = JsonSerializer.Serialize(new { employee, events = pending, sessionEvents = sessions, agentVersion = AgentInfo.Version, sentAt = DateTime.UtcNow.ToString("O") });
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/ingest") { Content = Program.Json(body) };
