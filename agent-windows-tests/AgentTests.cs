@@ -360,3 +360,19 @@ public class ScreenshotExclusionTests
         Assert.False(new Policy().ExcludesFromScreenshot("KEEPASS.EXE", null));
     }
 }
+
+public class RetryAfterTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Seconds_date_missing_and_caps()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(120), AgentHttp.RetryDelay(new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(120)), Now, 0));
+        Assert.Equal(TimeSpan.FromSeconds(30), AgentHttp.RetryDelay(new System.Net.Http.Headers.RetryConditionHeaderValue(Now.AddSeconds(30)), Now, 0));
+        Assert.Equal(TimeSpan.FromSeconds(60), AgentHttp.RetryDelay(null, Now, 0));
+        Assert.Equal(TimeSpan.FromHours(1), AgentHttp.RetryDelay(new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(5)), Now, 0));
+        Assert.Equal(TimeSpan.FromSeconds(1), AgentHttp.RetryDelay(new System.Net.Http.Headers.RetryConditionHeaderValue(Now.AddSeconds(-10)), Now, 0));
+        Assert.Equal(TimeSpan.FromSeconds(66), AgentHttp.RetryDelay(null, Now, 1));
+    }
+}

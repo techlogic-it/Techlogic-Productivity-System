@@ -103,6 +103,7 @@ All network codes mean the agent is still recording; activity is spooled and upl
 | `TLS_ERROR` | The secure connection failed | TLS inspection (firewall replacing certificates); clock badly wrong; very old Windows | Is there an SSL-inspecting firewall? Is the PC clock right? | Customer IT: exclude the backend host from TLS inspection; fix the clock | Exclusion in place and it still fails |
 | `CONNECTION_FAILED` | Connection refused or dropped | Firewall blocking outbound 443; VPN; server down | Browse to the backend URL from the PC | Customer IT: allow outbound 443 to the backend host | Reachable in a browser but the agent fails |
 | `TIMEOUT` | No answer within 30 s (60 s for uploads) | Slow link; proxy holding connections; server overloaded | Repeats or one-off? | One-off: none. Repeats: as for `CONNECTION_FAILED` | Many customers at once |
+| `RATE_LIMITED` | The server answered HTTP 429; the agent sends nothing until the time in `Retry-After` (60 s if none, at most 1 h). Events stay on disk | Many PCs behind one IP (H4 rate limits), or a retry storm after an outage | One-off: none, it recovers by itself. Check `RL_*` env values against the site size | Raise the limit for that customer's IP range if a large site hits it daily | Many customers at once (limit set too low) |
 | `NETWORK_ERROR` | Other network failure | Rare | Message shows the underlying error | Send the log | Always |
 
 ### Local files

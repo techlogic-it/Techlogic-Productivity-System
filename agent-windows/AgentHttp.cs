@@ -43,6 +43,10 @@ internal static class AgentHttp
     public static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, TimeSpan? timeout = null)
     {
         var limit = timeout ?? ApiTimeout;
+        // H4: the server rate-limited us; do not call again before it said so.
+        var until = RetryNotBefore;
+        if (until is { } u && DateTimeOffset.UtcNow < u)
+            throw new AgentNetworkException(NetErrorKind.RateLimited, $"rate_limited: server asked to wait until {u.ToLocalTime():HH:mm:ss} ({Host(req)})");
         using var cts = new CancellationTokenSource(limit);
         HttpResponseMessage res;
         try
@@ -66,7 +70,34 @@ internal static class AgentHttp
             res.Dispose();
             throw new AgentNetworkException(NetErrorKind.ProxyAuthRequired, $"{Describe(NetErrorKind.ProxyAuthRequired)} ({Host(req)})");
         }
+        if (res.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            var wait = RetryDelay(res.Headers.RetryAfter, DateTimeOffset.UtcNow);
+            RetryNotBefore = DateTimeOffset.UtcNow + wait;
+            res.Dispose();
+            throw new AgentNetworkException(NetErrorKind.RateLimited, $"rate_limited: HTTP 429 from {Host(req)}, waiting {wait.TotalSeconds:0}s");
+        }
         return res;
+    }
+
+    // H4: when the next request may go out after a 429 (null = no limit).
+    private static DateTimeOffset? _retryNotBefore;
+    private static readonly object RetryLock = new();
+    public static DateTimeOffset? RetryNotBefore
+    {
+        get { lock (RetryLock) return _retryNotBefore; }
+        set { lock (RetryLock) _retryNotBefore = value; }
+    }
+
+    // Retry-After as seconds or an HTTP date; 60 s when absent; 1 s to 1 h,
+    // plus up to 10% jitter so a site's PCs do not return in step.
+    internal static TimeSpan RetryDelay(System.Net.Http.Headers.RetryConditionHeaderValue? header, DateTimeOffset now, double jitter01 = -1)
+    {
+        var d = header?.Delta ?? (header?.Date is { } at ? at - now : TimeSpan.FromSeconds(60));
+        if (d < TimeSpan.FromSeconds(1)) d = TimeSpan.FromSeconds(1);
+        if (d > TimeSpan.FromHours(1)) d = TimeSpan.FromHours(1);
+        var j = jitter01 < 0 ? Random.Shared.NextDouble() : jitter01;
+        return d + TimeSpan.FromMilliseconds(d.TotalMilliseconds * 0.1 * j);
     }
 
     public static string Classify(HttpRequestException ex)
@@ -118,6 +149,7 @@ internal static class NetErrorKind
     public const string ConnectionFailed = "connection_failed";
     public const string Timeout = "timeout";
     public const string NetworkError = "network_error";
+    public const string RateLimited = "rate_limited"; // H4: HTTP 429
 }
 
 internal sealed class AgentNetworkException : Exception
