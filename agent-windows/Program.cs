@@ -554,6 +554,10 @@ internal static class Program
             if (p.TryGetProperty("collectScreenshots", out var cs)) policy.CollectScreenshots = cs.GetBoolean();
             if (p.TryGetProperty("screenshotIntervalSec", out var si)) policy.ScreenshotIntervalSec = si.GetInt32();
             if (p.TryGetProperty("workTrackerEnabled", out var wt)) policy.WorkTrackerEnabled = wt.GetBoolean();
+            if (p.TryGetProperty("screenshotExcludedApps", out var sea) && sea.ValueKind == JsonValueKind.Array)
+                policy.ScreenshotExcludedApps = sea.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
+            if (p.TryGetProperty("screenshotExcludedKeywords", out var sek) && sek.ValueKind == JsonValueKind.Array)
+                policy.ScreenshotExcludedKeywords = sek.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
             if (p.TryGetProperty("showTrayIcon", out var sti) && sti.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.ShowTrayIcon = sti.GetBoolean(); // A12/H5
             if (p.TryGetProperty("debugLogging", out var dl) && dl.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.DebugLogging = dl.GetBoolean();
         }
@@ -1389,6 +1393,14 @@ internal sealed class Agent
     // at the next interval.
     public async Task CaptureAndUploadScreenshot()
     {
+        // H6: skip this capture while an excluded app or window is in front
+        // (checked on the real title even when titles are not collected).
+        var fg = Capture.GetForeground();
+        if (_policy.Current.ExcludesFromScreenshot(fg.ProcessName, fg.WindowTitle))
+        {
+            AgentLog.Debug(LogCode.Screenshot, "screenshot skipped: an excluded app or window is in front");
+            return;
+        }
         var jpeg = Capture.CaptureScreenJpeg();
         if (jpeg is null) return;
 

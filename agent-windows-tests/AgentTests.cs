@@ -347,3 +347,16 @@ public class TrayStatusTests
     public void States(int mode, bool notMonitored, bool enrolled, string expected) =>
         Assert.Equal(expected, TrayIcon.Describe((DeviceMode)mode, notMonitored, enrolled, null, null).status);
 }
+
+public class ScreenshotExclusionTests
+{
+    [Fact]
+    public void Excluded_app_or_keyword_blocks_the_capture()
+    {
+        var p = new Policy { ScreenshotExcludedApps = new() { "KEEPASS.EXE" }, ScreenshotExcludedKeywords = new() { "Online Banking" } };
+        Assert.True(p.ExcludesFromScreenshot("KeePass.exe", "Database"));
+        Assert.True(p.ExcludesFromScreenshot("CHROME.EXE", "HSBC online banking - Chrome"));
+        Assert.False(p.ExcludesFromScreenshot("EXCEL.EXE", "Budget"));
+        Assert.False(new Policy().ExcludesFromScreenshot("KEEPASS.EXE", null));
+    }
+}

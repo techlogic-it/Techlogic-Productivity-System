@@ -218,12 +218,14 @@ router.get('/agent-download', rlDownload, (req, res) => {
 
 // Per-org policy: the company can override the idle threshold; everything else is
 // the global default. The agent applies this on its next /config poll.
+const splitList = (v) => String(v || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 200);
+
 async function policyForDevice(device) {
   const policy = { ...AGENT_POLICY, collectScreenshots: false, screenshotIntervalSec: 300, workTrackerEnabled: false };
   if (device?.organisationId) {
     const setting = await prisma.monitoringSetting.findUnique({
       where: { organisationId: device.organisationId },
-      select: { idleThresholdSec: true, screenshotsEnabled: true, screenshotIntervalSec: true, workTrackerEnabled: true },
+      select: { idleThresholdSec: true, screenshotsEnabled: true, screenshotIntervalSec: true, workTrackerEnabled: true, screenshotExcludedApps: true, screenshotExcludedKeywords: true },
     });
     if (setting?.idleThresholdSec != null) policy.idleThresholdSec = setting.idleThresholdSec;
     // A device is "whose" team is its owner's, else its most recently active
@@ -243,6 +245,9 @@ async function policyForDevice(device) {
     // on this deployment — never tell an agent to capture into a void.
     policy.collectScreenshots = effectiveScreenshotsEnabled(setting, team) && await screenshotsAvailableFor(device.organisationId);
     if (setting?.screenshotIntervalSec) policy.screenshotIntervalSec = setting.screenshotIntervalSec;
+    // H6: apps and title keywords that must never be captured.
+    policy.screenshotExcludedApps = splitList(setting?.screenshotExcludedApps).map((p) => p.toUpperCase());
+    policy.screenshotExcludedKeywords = splitList(setting?.screenshotExcludedKeywords);
     // Work-tracker widget: purely opt-in, no external dependency to gate on.
     policy.workTrackerEnabled = !!setting?.workTrackerEnabled;
   }

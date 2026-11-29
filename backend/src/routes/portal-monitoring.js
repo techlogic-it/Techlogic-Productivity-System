@@ -1154,6 +1154,7 @@ router.put(
       officeStart, officeEnd, workingDays, timezone, idleThresholdSec,
       dailyDigest, weeklyDigest, digestRecipients,
       screenshotsEnabled, screenshotIntervalSec, workTrackerEnabled,
+      screenshotExcludedApps, screenshotExcludedKeywords,
     } = req.body || {};
     const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/;
     const data = {};
@@ -1164,6 +1165,9 @@ router.put(
       data.screenshotsEnabled = !!screenshotsEnabled;
     }
     if (workTrackerEnabled !== undefined) data.workTrackerEnabled = !!workTrackerEnabled;
+    // H6: screenshot exclusions (comma or line separated).
+    if (screenshotExcludedApps !== undefined) data.screenshotExcludedApps = String(screenshotExcludedApps || '').slice(0, 4000) || null;
+    if (screenshotExcludedKeywords !== undefined) data.screenshotExcludedKeywords = String(screenshotExcludedKeywords || '').slice(0, 4000) || null;
     if (screenshotIntervalSec !== undefined) {
       const n = Number(screenshotIntervalSec);
       if (!Number.isInteger(n) || n < 60 || n > 3600) {
