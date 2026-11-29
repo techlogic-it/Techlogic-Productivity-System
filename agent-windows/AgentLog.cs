@@ -180,8 +180,20 @@ internal static class LogCode
     public const string WorkTrackerFailed = "WORKTRACKER_FAILED";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";
+    // Network failure kinds (A5), from AgentNetworkException.Code.
+    public const string ProxyAuthRequired = "PROXY_AUTH_REQUIRED";
+    public const string ProxyError = "PROXY_ERROR";
+    public const string DnsFailure = "DNS_FAILURE";
+    public const string TlsError = "TLS_ERROR";
+    public const string ConnectionFailed = "CONNECTION_FAILED";
+    public const string Timeout = "TIMEOUT";
+    public const string NetworkError = "NETWORK_ERROR";
     public const string Unhandled = "UNHANDLED";
     public const string Fatal = "FATAL";
+
+    // The specific network code when the failure was a network error (A5),
+    // otherwise the caller's own code.
+    public static string For(Exception ex, string fallback) => ex is AgentNetworkException n ? n.Code : fallback;
 }
 
 internal static class AgentInfo

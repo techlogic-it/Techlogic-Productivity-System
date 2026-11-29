@@ -14,7 +14,6 @@ namespace ProductivityAgent;
 // task in production (see ../agent/README.md).
 internal static class Program
 {
-    private static readonly HttpClient Http = new();
 
     // Startup never waits for the network (story A1). Capture starts at once
     // with the last known policy (or defaults); enrolment and the policy fetch
@@ -66,6 +65,8 @@ internal static class Program
             cfg.ApplyPolicyOverride(initial);
             var policy = new PolicyHolder(initial);
             AgentLog.Info(LogCode.Policy, $"starting with {(state.LastPolicy is null ? "default" : "last known")} policy: {initial.Describe()}");
+
+            AgentLog.Info(LogCode.Startup, $"network: {AgentHttp.DescribeRoute(cfg.ServerUrl)}, user agent {AgentHttp.UserAgent}");
 
             var auth = new DeviceAuth(cfg, state);
             if (auth.Mode == DeviceMode.Retired)
@@ -322,10 +323,14 @@ internal static class Program
             agentVersion = AgentInfo.Version,
         });
         HttpResponseMessage response;
-        try { response = await Http.PostAsync($"{cfg.ServerUrl}/api/monitoring/enroll", Json(body)); }
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{cfg.ServerUrl}/api/monitoring/enroll") { Content = Json(body) };
+            response = await AgentHttp.SendAsync(req);
+        }
         catch (Exception ex)
         {
-            AgentLog.Error(LogCode.EnrollFailed, $"enrolment request to {cfg.ServerUrl} failed", ex);
+            AgentLog.Error(LogCode.For(ex, LogCode.EnrollFailed), $"enrolment request to {cfg.ServerUrl} failed", ex);
             throw;
         }
         using var res = response;
@@ -355,7 +360,7 @@ internal static class Program
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{cfg.ServerUrl}/api/monitoring/config");
             req.Headers.Add("Authorization", $"Bearer {state.AgentToken}");
-            using var res = await Http.SendAsync(req);
+            using var res = await AgentHttp.SendAsync(req);
             var text = await res.Content.ReadAsStringAsync();
             if (auth.Handle(res.StatusCode, text, "policy")) return null;
             if (!res.IsSuccessStatusCode)
@@ -378,7 +383,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            AgentLog.Warn(LogCode.PolicyFetchFailed, "policy fetch failed", ex);
+            AgentLog.Warn(LogCode.For(ex, LogCode.PolicyFetchFailed), "policy fetch failed", ex);
             return null;
         }
         cfg.ApplyPolicyOverride(policy);
@@ -587,7 +592,7 @@ internal sealed class Agent
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/ingest") { Content = Program.Json(body) };
             req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
-            using var res = await new HttpClient().SendAsync(req);
+            using var res = await AgentHttp.SendAsync(req, AgentHttp.UploadTimeout);
             if (_auth.Handle(res.StatusCode, await res.Content.ReadAsStringAsync(), "ingest"))
             {
                 // Refused (A2): keep the events for after re-enrol/re-enable,
@@ -627,7 +632,7 @@ internal sealed class Agent
             _uploadFailures++;
             // Log the first failure and then every 10th, so a long outage does not flood the log.
             if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
-                AgentLog.Warn(LogCode.Offline, $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept for retry", ex);
+                AgentLog.Warn(LogCode.For(ex, LogCode.Offline), $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept for retry", ex);
         }
     }
 
@@ -691,7 +696,7 @@ internal sealed class Agent
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/screenshot") { Content = Program.Json(body) };
             req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
-            using var res = await new HttpClient().SendAsync(req);
+            using var res = await AgentHttp.SendAsync(req, AgentHttp.UploadTimeout);
             var text = await res.Content.ReadAsStringAsync();
             if (_auth.Handle(res.StatusCode, text, "screenshot")) return;
             if (!res.IsSuccessStatusCode)
@@ -699,7 +704,7 @@ internal sealed class Agent
         }
         catch (Exception ex)
         {
-            AgentLog.Warn(LogCode.ScreenshotUploadFailed, "screenshot upload failed", ex);
+            AgentLog.Warn(LogCode.For(ex, LogCode.ScreenshotUploadFailed), "screenshot upload failed", ex);
         }
     }
 }

@@ -10,7 +10,6 @@ internal sealed class WorkClient
 {
     private readonly Config _cfg;
     private readonly AgentState _state;
-    private static readonly HttpClient Http = new();
 
     public WorkClient(Config cfg, AgentState state) { _cfg = cfg; _state = state; }
 
@@ -25,7 +24,7 @@ internal sealed class WorkClient
     {
         try
         {
-            using var res = await Http.SendAsync(Req(HttpMethod.Get, "/api/monitoring/clients"));
+            using var res = await AgentHttp.SendAsync(Req(HttpMethod.Get, "/api/monitoring/clients"));
             if (!res.IsSuccessStatusCode) return new List<ClientDto>();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var list = new List<ClientDto>();
@@ -40,7 +39,7 @@ internal sealed class WorkClient
     {
         try
         {
-            using var res = await Http.SendAsync(Req(HttpMethod.Get, "/api/monitoring/tasks"));
+            using var res = await AgentHttp.SendAsync(Req(HttpMethod.Get, "/api/monitoring/tasks"));
             if (!res.IsSuccessStatusCode) return new List<string>();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var list = new List<string>();
@@ -58,7 +57,7 @@ internal sealed class WorkClient
     {
         try
         {
-            using var res = await Http.SendAsync(Req(HttpMethod.Get, $"/api/monitoring/work/open?localAccountKey={Uri.EscapeDataString(localAccountKey)}"));
+            using var res = await AgentHttp.SendAsync(Req(HttpMethod.Get, $"/api/monitoring/work/open?localAccountKey={Uri.EscapeDataString(localAccountKey)}"));
             if (!res.IsSuccessStatusCode) return new List<OpenSessionDto>();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var list = new List<OpenSessionDto>();
@@ -89,7 +88,7 @@ internal sealed class WorkClient
             });
             using var req = Req(HttpMethod.Post, "/api/monitoring/work/start");
             req.Content = Program.Json(body);
-            using var res = await Http.SendAsync(req);
+            using var res = await AgentHttp.SendAsync(req);
             return res.IsSuccessStatusCode;
         }
         catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not start work session", ex); return false; }
@@ -102,7 +101,7 @@ internal sealed class WorkClient
             var body = JsonSerializer.Serialize(new { agentSessionId });
             using var req = Req(HttpMethod.Post, "/api/monitoring/work/end");
             req.Content = Program.Json(body);
-            using var res = await Http.SendAsync(req);
+            using var res = await AgentHttp.SendAsync(req);
             return res.IsSuccessStatusCode;
         }
         catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not end work session", ex); return false; }
