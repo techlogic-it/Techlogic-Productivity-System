@@ -283,6 +283,29 @@ model DeviceHealthEvent {
   @@index([organisationId, at])
 }
 
+// Outgoing email queue (E1). sendEmail() inserts; the outbox job delivers
+// through Brevo with retries, so requests never wait on email and an outage
+// of the provider loses nothing.
+model EmailOutbox {
+  id             String    @id @default(uuid())
+  to             String[]
+  subject        String
+  html           String?
+  text           String?
+  tags           String[]
+  idempotencyKey String?   @unique
+  status         String // PENDING | SENDING | SENT | FAILED
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime
+  claimedAt      DateTime?
+  lastError      String?
+  providerId     String?
+  createdAt      DateTime  @default(now())
+  sentAt         DateTime?
+
+  @@index([status, nextAttemptAt])
+}
+
 enum DeviceDisabledReason {
   BY_ADMIN
   PERSON_REMOVED

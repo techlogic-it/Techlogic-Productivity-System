@@ -1,0 +1,37 @@
+# Email setup (Brevo)
+
+Story E1 (PT-83). All product email (invites, password resets, digests, alerts) goes through an outbox table and is delivered by Brevo.
+
+## How it works
+
+1. Code calls `sendEmail()` (`backend/src/lib/email.js`). It writes the email to `EmailOutbox` and returns at once; a web request never waits on email.
+2. A job delivers due emails every 30 s through Brevo's transactional API.
+3. Provider errors (5xx, 429, timeouts) are retried 4 times, waiting 1, 3, 9 and 27 minutes, so an outage of about 40 minutes loses nothing. Each row is claimed before sending, so it goes out once even with several server instances.
+4. A permanent error (4xx, for example an unverified sender) marks the row `FAILED` with the reason in `lastError`.
+5. With no key set, emails are written to the server log and nothing fails (local development).
+
+## Environment (Railway variables only, never in the repo)
+
+| Variable | Example | Notes |
+|---|---|---|
+| `BREVO_API_KEY` | `xkeysib-...` | Brevo, SMTP & API, API keys. Required to send |
+| `MAIL_FROM` | `alerts@alerts.techlogicservices.co.uk` | Must be a verified sender in Brevo. `Name <address>` also accepted |
+| `MAIL_FROM_NAME` | `Techlogic Productivity` | Display name |
+| `MAIL_REPLY_TO` | `support@techlogicservices.co.uk` | Where replies go |
+| `RESEND_API_KEY` | | Optional fallback, used only when `BREVO_API_KEY` is not set |
+
+The server logs `[email] provider: brevo` at startup when configured.
+
+## Sending domain
+
+Recommended (open decision in the plan): a dedicated subdomain `alerts.techlogicservices.co.uk`, so alert reputation is separate from the CRM.
+
+1. Brevo, Senders, Domains and dedicated IPs: add the domain.
+2. Add the DNS records Brevo shows: the Brevo verification TXT, the DKIM record(s), and include Brevo in SPF (`v=spf1 include:spf.brevo.com ~all`, merged with any existing SPF record for that name).
+3. Add DMARC for the domain, starting with monitoring: `_dmarc.alerts` TXT `v=DMARC1; p=none; rua=mailto:dmarc@techlogicservices.co.uk`. Move to `p=quarantine` once reports are clean.
+4. Wait for Brevo to show the domain as authenticated, then add the sender address.
+
+## Check it works
+
+- Portal, Settings, **Send test email**: arrives within a minute. In the received message, the headers should show `spf=pass` and `dkim=pass`.
+- Failed emails: `SELECT subject, attempts, "lastError" FROM "EmailOutbox" WHERE status = 'FAILED' ORDER BY "createdAt" DESC;`

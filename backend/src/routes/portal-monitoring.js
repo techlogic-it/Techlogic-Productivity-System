@@ -20,6 +20,7 @@ import {
 } from '../lib/monitoring-rollup.js';
 import { generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js';
 import { sendDigest, emailConfigured } from '../lib/digests.js';
+import { sendEmail } from '../lib/email.js';
 import { signedScreenshotUrls, screenshotsAvailableFor, storageStatusFor } from '../lib/screenshots.js';
 
 const router = Router();
@@ -986,9 +987,27 @@ router.post(
       type,
       recipients: result.recipients || [],
       emailConfigured,
-      mode: result.mode, // 'resend' sent, 'logmode' until the key is set, 'error' on failure, 'skipped' = no recipients
+      mode: result.mode, // 'queued' (sent by the outbox job), 'logmode' until a key is set, 'skipped' = no recipients
       error: result.error || null,
     });
+  }),
+);
+
+// E1: "Send test email" in Settings, to the caller only. Queued like every
+// email; it arrives within about 30 s when the provider is configured.
+router.post(
+  '/email/test',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    if (!req.portalUser.email) return res.status(400).json({ error: 'Your account has no email address to send a test to.' });
+    const result = await sendEmail({
+      to: req.portalUser.email,
+      subject: 'Test email from Techlogic Productivity',
+      text: 'This is a test email from Techlogic Productivity. If you can read it, email delivery is working.',
+      html: '<p>This is a test email from <strong>Techlogic Productivity</strong>.</p><p>If you can read it, email delivery is working.</p>',
+      tags: ['test'],
+    });
+    res.json({ ok: true, mode: result.mode, recipients: result.recipients, emailConfigured });
   }),
 );
 
