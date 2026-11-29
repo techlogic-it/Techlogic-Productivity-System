@@ -213,3 +213,37 @@ public class HangMonitorTests
         Assert.Null(HangMonitor.Check(AgentClock.AwakeMs + 500));
     }
 }
+
+public class SupportBundleTests
+{
+    [Fact]
+    public void Bundle_contains_no_token_key_or_title()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"bundle-{Guid.NewGuid()}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var statePath = Path.Combine(dir, "agent.state.json");
+            const string token = "SECRET-TOKEN-123";
+            const string key = "SECRET-KEY-456";
+            new AgentState { DeviceId = "dev-1", AgentToken = token, EnrolledKey = key }.Save(statePath);
+            var spool = Path.Combine(dir, "agent.spool.jsonl");
+            File.WriteAllText(spool, "{\"clientEventId\":\"a\",\"windowTitle\":\"Payroll - CONFIDENTIAL\"}" + Environment.NewLine);
+            var cfgPath = Path.Combine(dir, "c.json");
+            File.WriteAllText(cfgPath, $"{{\"serverUrl\":\"http://127.0.0.1:9\",\"enrollmentKey\":\"{key}\",\"statePath\":\"{statePath.Replace("\\", "/")}\",\"spoolPath\":\"{spool.Replace("\\", "/")}\"}}");
+            var zipPath = SupportBundle.Create(new[] { "--config", cfgPath }, dir);
+            using var zip = System.IO.Compression.ZipFile.OpenRead(zipPath);
+            Assert.Contains(zip.Entries, e => e.FullName == "diagnose.txt");
+            Assert.Contains(zip.Entries, e => e.FullName == "state-redacted.json");
+            foreach (var e in zip.Entries)
+            {
+                using var r = new StreamReader(e.Open());
+                var text = r.ReadToEnd();
+                Assert.DoesNotContain(token, text);
+                Assert.DoesNotContain(key, text);
+                Assert.DoesNotContain("CONFIDENTIAL", text);
+            }
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+}
