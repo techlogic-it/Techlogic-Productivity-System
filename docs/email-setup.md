@@ -41,6 +41,15 @@ Recommended (open decision in the plan): a dedicated subdomain `alerts.techlogic
 - Portal, Settings, **Send test email**: arrives within a minute. In the received message, the headers should show `spf=pass` and `dkim=pass`.
 - Failed emails: `SELECT subject, attempts, "lastError" FROM "EmailOutbox" WHERE status = 'FAILED' ORDER BY "createdAt" DESC;`
 
+## Bounces and spam reports (E8)
+
+1. Set `BREVO_WEBHOOK_SECRET` (a long random string) in Railway.
+2. Brevo, Transactional, Settings, Webhook, add: URL `https://<api host>/api/webhooks/brevo?token=<BREVO_WEBHOOK_SECRET>`, events Delivered, Soft bounce, Hard bounce, Invalid email, Spam, Blocked, Error.
+3. Each event updates that recipient's `EmailLog` row (DELIVERED, SOFT_BOUNCE, HARD_BOUNCE, SPAM, BLOCKED, FAILED). A late "delivered" never overwrites a bounce.
+4. A hard bounce or invalid address is flagged in `EmailBounce`, shown to company admins on the portal's **Notifications** page, and the company's other admins get one email about it. An admin clears the flag after fixing the address.
+
+Test: send a test alert to a made-up address at a real domain; within a few minutes the Email log shows Hard bounce and the Notifications page shows the warning.
+
 ## Alert recipients (E2)
 
 | Variable | Used for |

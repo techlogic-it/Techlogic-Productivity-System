@@ -80,12 +80,39 @@ function RuleRecipients({ orgId }) {
   );
 }
 
+// E8: addresses that are bouncing (shown to company admins).
+function Bounces({ orgId }) {
+  const q = orgId ? `?organisationId=${orgId}` : '';
+  const [rows, setRows] = useState([]);
+  const load = useCallback(() => { portalApi.get(`/monitoring/email-bounces${q}`).then((r) => setRows(r.data || [])).catch(() => setRows([])); }, [q]);
+  useEffect(load, [load]);
+  const clear = async (b) => { await portalApi.post(`/monitoring/email-bounces/${b.id}/clear${q}`).catch(() => {}); load(); };
+  if (!rows.length) return null;
+  return (
+    <div className="rounded-xl border border-red-200 bg-red-50 p-4 mb-5 text-sm">
+      <div className="font-semibold text-red-800 mb-1">Some alert emails are not being delivered</div>
+      <div className="text-red-800 text-xs mb-2">These addresses bounced, so the people behind them are not getting alerts. Fix the address (in Admin for a login, or in the extra addresses below), then clear the warning.</div>
+      <ul className="space-y-1">
+        {rows.map((b) => (
+          <li key={b.id} className="flex items-center gap-3 flex-wrap">
+            <span className="font-mono text-red-900">{b.email}</span>
+            {b.name && <span className="text-red-800">({b.name})</span>}
+            <span className="text-xs text-red-700">{b.reason || 'hard bounce'}, {new Date(b.flaggedAt).toLocaleDateString('en-GB')}</span>
+            <button onClick={() => clear(b)} className="ml-auto text-xs underline text-red-800">Fixed, clear warning</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function PortalNotifications() {
   const { user } = usePortalAuth();
   const isCompanyAdmin = user?.role === 'ORG_ADMIN';
   return (
     <div className="max-w-4xl">
       <h1 className="text-xl font-bold text-gray-800 mb-4">Notifications</h1>
+      {isCompanyAdmin && <Bounces orgId={user.organisationId} />}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-5">
         <div className="font-semibold text-gray-700 text-sm">My alert emails</div>
         <div className="text-xs text-gray-500 mb-3 mt-0.5">Turn off the alerts you do not need. Critical alerts (a PC not reporting, seat limit reached, storage failure) are always sent. Every alert email also has a one-click link to stop that type.</div>
