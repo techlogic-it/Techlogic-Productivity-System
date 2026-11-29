@@ -26,6 +26,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <!-- F1: publisher metadata in the file's properties. Signed builds carry the
          same publisher, which antivirus and application control use to trust it. -->
+    <!-- F6: the ONE place the agent version lives. CI overrides it from the
+         release tag (dotnet publish -p:Version=X.Y.Z); bump it here for local builds. -->
+    <Version>0.9.0</Version>
     <Company>Techlogic Services Ltd</Company>
     <Product>Techlogic Productivity Agent</Product>
     <AssemblyTitle>Techlogic Productivity Agent</AssemblyTitle>

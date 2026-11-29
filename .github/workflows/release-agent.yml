@@ -4,7 +4,8 @@ name: Build, test & release Windows agent
 # builds, tests, signs (F1, when configured), checksums and publishes a GitHub
 # release with ProductivityAgent.exe and ProductivityAgent.exe.sha256, then
 # registers the release with the server (F5, when configured). No manual steps.
-# A failing unit test or a tag that does not match AgentInfo.Version stops it.
+# A failing unit test stops it. The version comes from the tag (F6), so the
+# released exe always reports the tag's version.
 #
 # Pull requests and manual runs build and test only (no release).
 #
@@ -46,20 +47,25 @@ jobs:
       - name: Unit tests (a failure blocks the release)
         run: dotnet test agent-windows-tests -c Release --nologo
 
-      - name: Check the tag matches the agent version
+      - name: Version from the tag (F6)
         if: env.IS_RELEASE == 'true'
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
-          $tagVersion = $tag -replace '^(agent-)?v', ''
-          $code = Get-Content agent-windows/AgentLog.cs -Raw
-          if ($code -notmatch 'Version = "win-([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'AgentInfo.Version not found' }
-          $codeVersion = $Matches[1]
-          if ($tagVersion -ne $codeVersion) { throw "Tag $tag does not match AgentInfo.Version win-$codeVersion. Bump the version in AgentLog.cs or fix the tag." }
-          "VERSION=$codeVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $v = $tag -replace '^(agent-)?v', ''
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Tag $tag is not agent-vX.Y.Z" }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Version for non-release builds
+        if: env.IS_RELEASE != 'true'
+        shell: pwsh
+        run: |
+          $xml = [xml](Get-Content agent-windows/ProductivityAgent.csproj)
+          $v = ($xml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ }) | Select-Object -First 1
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Publish agent (win-x64, self-contained single file)
-        run: dotnet publish agent-windows/ProductivityAgent.csproj -c Release -r win-x64 -o publish --nologo
+        run: dotnet publish agent-windows/ProductivityAgent.csproj -c Release -r win-x64 -o publish --nologo -p:Version=${{ env.VERSION }}
 
       - name: Sign (Azure Trusted Signing, F1)
         id: sign
