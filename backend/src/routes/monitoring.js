@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -14,6 +14,7 @@ import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents } from '../lib/activity-events.js';
 import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
 import { dirtyKeys, enqueue as enqueueRollup, cached } from '../lib/rollup-queue.js';
+import { rateLimit, byDevice, byIp } from '../lib/rate-limit.js';
 
 const appCatalogue = cached(60_000, () => prisma.monitoredApp.findMany());
 const settingsCache = new Map();
@@ -27,6 +28,16 @@ import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecisi
 import { recordNotMonitored, resolveNotMonitored } from '../lib/not-monitored.js';
 
 const router = Router();
+
+// H4: per-IP limits on unauthenticated endpoints, per-device limits on the
+// busy authenticated ones. 429 + Retry-After; the agent waits and retries.
+const rlEnroll = rateLimit('enroll', byIp);
+const rlInstall = rateLimit('install', byIp);
+const rlDownload = rateLimit('download', byIp);
+const rlHeartbeat = rateLimit('heartbeat', byDevice);
+const rlIngest = rateLimit('ingest', byDevice);
+const rlScreenshot = rateLimit('screenshot', byDevice);
+router.use(rateLimit('agent', byIp)); // whole agent plane, generous (office NAT)
 
 // Agent plane only (enrol / config / ingest / download). Dashboard reads live in
 // portal-monitoring.js behind the portal JWT — no Entra anywhere here.
@@ -56,7 +67,7 @@ const AGENT_POLICY = {
 // resolves the Organisation (and an optional default Group) the device belongs
 // to â€” no Microsoft Entra anywhere. The legacy global `enrollmentSecret` path is
 // kept for the internal Scenario-B build (organisation stays null).
-router.post('/enroll', asyncHandler(async (req, res) => {
+router.post('/enroll', rlEnroll, asyncHandler(async (req, res) => {
   const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion, previousDeviceId, machineHash } =
     req.body || {};
 
@@ -173,7 +184,7 @@ router.get('/agent-download.sha256', (req, res) => {
 
 // F3: the installer reports every run. Authenticated by the company's
 // enrolment key (the installer has nothing else). Shown on the Devices page.
-router.post('/install-report', asyncHandler(async (req, res) => {
+router.post('/install-report', rlInstall, asyncHandler(async (req, res) => {
   const b = req.body || {};
   const str = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null);
   if (!b.enrollmentKey || !str(b.deviceName, 100)) return res.status(400).json({ error: 'enrollmentKey and deviceName are required' });
@@ -197,7 +208,7 @@ router.post('/install-report', asyncHandler(async (req, res) => {
   res.status(201).json({ ok: true });
 }));
 
-router.get('/agent-download', (req, res) => {
+router.get('/agent-download', rlDownload, (req, res) => {
   if (AGENT_DOWNLOAD_URL) return res.redirect(302, AGENT_DOWNLOAD_URL);
   if (!fs.existsSync(AGENT_EXE_PATH)) {
     return res.status(404).json({ error: 'Agent binary not available (set AGENT_DOWNLOAD_URL or AGENT_EXE_PATH).' });
@@ -250,7 +261,7 @@ router.get('/config', authenticateAgent, asyncHandler(async (req, res) => {
 // on state changes, separate from activity uploads. Accepted for disabled
 // devices too, so they stay visible. The response is the control channel:
 // policy refresh now, diagnostics (I4) and updates (F5) later.
-router.post('/heartbeat', authenticateAgentAllowDisabled, asyncHandler(async (req, res) => {
+router.post('/heartbeat', authenticateAgentAllowDisabled, rlHeartbeat, asyncHandler(async (req, res) => {
   const device = req.device;
   const now = new Date();
   const h = sanitizeHeartbeat(req.body, now);
@@ -403,7 +414,7 @@ export async function resolveEmployee(device, employee, localKey, why = {}) {
 //   { employee: { localAccountKey, displayName, claimCode?,  // product build
 //                 entraUserId?, upn? },                       // internal build
 //     agentVersion?, events: [...], sessionEvents: [...] }
-router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
+router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res) => {
   const device = req.device;
   const { employee, events = [], sessionEvents = [], agentVersion } = req.body || {};
 
@@ -510,7 +521,7 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
 // with a stale/cached policy shouldn't be able to push images into the void, or
 // into a company that's since turned the feature back off.
 // Body: { employee: { localAccountKey, displayName }, capturedAt, imageBase64 }
-router.post('/screenshot', authenticateAgent, asyncHandler(async (req, res) => {
+router.post('/screenshot', express.json({ limit: '6mb' }), authenticateAgent, rlScreenshot, asyncHandler(async (req, res) => {
   const device = req.device;
   if (!device.organisationId) return res.status(403).json({ error: 'Screenshots are a product-build feature' });
   if (!(await screenshotsAvailableFor(device.organisationId))) return res.status(503).json({ error: 'Screenshot storage is not configured for this company' });

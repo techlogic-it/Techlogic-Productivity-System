@@ -8,11 +8,13 @@ import asyncHandler from 'express-async-handler';
 import { authenticateAgent } from '../middleware/agent-auth.js';
 import { resolveEmployee } from './monitoring.js';
 import prisma from '../prisma.js';
+import { rateLimit, byDevice } from '../lib/rate-limit.js';
 
 const router = Router();
+const rlWork = rateLimit('work', byDevice); // H4: per-device limit on the work-tracker API
 
 // GET /api/monitoring/clients — this company's active clients, for the picker.
-router.get('/clients', authenticateAgent, asyncHandler(async (req, res) => {
+router.get('/clients', authenticateAgent, rlWork, asyncHandler(async (req, res) => {
   const device = req.device;
   if (!device.organisationId) return res.json([]);
   const clients = await prisma.client.findMany({
@@ -25,7 +27,7 @@ router.get('/clients', authenticateAgent, asyncHandler(async (req, res) => {
 
 // GET /api/monitoring/tasks — this company's predefined task names, offered as
 // suggestions in the widget's task picker (still free-text underneath).
-router.get('/tasks', authenticateAgent, asyncHandler(async (req, res) => {
+router.get('/tasks', authenticateAgent, rlWork, asyncHandler(async (req, res) => {
   const device = req.device;
   if (!device.organisationId) return res.json([]);
   const tasks = await prisma.taskType.findMany({
@@ -39,7 +41,7 @@ router.get('/tasks', authenticateAgent, asyncHandler(async (req, res) => {
 // GET /api/monitoring/work/open?localAccountKey= — this employee's still-open
 // sessions, so the widget can restore its running timers after the PC
 // restarts instead of losing track of (or duplicating) them.
-router.get('/work/open', authenticateAgent, asyncHandler(async (req, res) => {
+router.get('/work/open', authenticateAgent, rlWork, asyncHandler(async (req, res) => {
   const device = req.device;
   const localKey = req.query.localAccountKey;
   if (!localKey || !device.organisationId) return res.json([]);
@@ -68,7 +70,7 @@ router.get('/work/open', authenticateAgent, asyncHandler(async (req, res) => {
 // Body: { employee: { localAccountKey, displayName }, clientId?, taskName, notes?, agentSessionId }
 // agentSessionId is a GUID the widget mints per Start click — makes retries
 // (a flaky connection) idempotent instead of creating duplicate sessions.
-router.post('/work/start', authenticateAgent, asyncHandler(async (req, res) => {
+router.post('/work/start', authenticateAgent, rlWork, asyncHandler(async (req, res) => {
   const device = req.device;
   if (!device.organisationId) return res.status(403).json({ error: 'Work tracking is a product-build feature' });
 
@@ -105,7 +107,7 @@ router.post('/work/start', authenticateAgent, asyncHandler(async (req, res) => {
 }));
 
 // POST /api/monitoring/work/end — Body: { agentSessionId }
-router.post('/work/end', authenticateAgent, asyncHandler(async (req, res) => {
+router.post('/work/end', authenticateAgent, rlWork, asyncHandler(async (req, res) => {
   const { agentSessionId } = req.body || {};
   if (!agentSessionId) return res.status(400).json({ error: 'agentSessionId is required' });
 
