@@ -8,6 +8,8 @@ import { hashEnrollmentKey } from '../lib/enrollment.js';
 import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStorageHealth } from '../lib/screenshots.js';
 import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
+import { validateSessionEvents } from '../lib/session-events.js';
+const RETENTION_DAYS = Number(process.env.MON_RETENTION_DAYS) || 90;
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecision, seatState } from '../lib/employee-status.js';
 import { recordNotMonitored, resolveNotMonitored } from '../lib/not-monitored.js';
 
@@ -344,15 +346,19 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
       };
     });
 
-  const sessionRows = sessionEvents
-    .filter((s) => s.clientEventId && s.type && s.occurredAt)
-    .map((s) => ({
-      deviceId: device.id,
-      employeeId: emp.id,
-      type: s.type,
-      occurredAt: new Date(s.occurredAt),
-      clientEventId: s.clientEventId,
-    }));
+  // C2: validate each session event on its own; bad ones are reported back,
+  // never allowed to fail the batch.
+  const session = validateSessionEvents(sessionEvents, { maxAgeDays: RETENTION_DAYS });
+  if (session.rejected.length) {
+    console.warn(`[ingest] device ${device.id}: rejected ${session.rejected.length} session event(s): ${session.rejected.slice(0, 3).map((r) => r.reason).join('; ')}`);
+  }
+  const sessionRows = session.valid.map((s) => ({
+    deviceId: device.id,
+    employeeId: emp.id,
+    type: s.type,
+    occurredAt: s.occurredAt,
+    clientEventId: s.clientEventId,
+  }));
 
   // skipDuplicates makes retried uploads safe (clientEventId is unique).
   const [act, sess] = await Promise.all([
@@ -369,7 +375,11 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
     data: { lastSeenAt: new Date(), agentVersion: agentVersion ?? undefined },
   });
 
-  res.json({ acceptedEvents: act.count, acceptedSessionEvents: sess.count });
+  res.json({
+    acceptedEvents: act.count,
+    acceptedSessionEvents: sess.count,
+    ...(session.rejected.length ? { rejectedSessionEvents: session.rejected } : {}),
+  });
 }));
 
 // POST /api/monitoring/screenshot — one periodic desktop capture, base64 JPEG.
