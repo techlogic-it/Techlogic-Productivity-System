@@ -35,3 +35,7 @@ npm-debug.log*
 
 # Prisma
 backend/prisma/dev.db
+
+# I6 customer gap reports: contain customer staff names, never commit
+backend/gap-reports/
+gap-reports/
