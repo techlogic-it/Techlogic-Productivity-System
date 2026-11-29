@@ -236,7 +236,7 @@ model DeviceHealth {
   deviceId            String          @id
   device              MonitoredDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   organisationId      String?
-  lastHeartbeatAt     DateTime
+  lastHeartbeatAt     DateTime? // null for agents older than D1 (classified from uploads)
   agentVersion        String?
   osVersion           String?
   uptimeSec           Int?
@@ -257,7 +257,7 @@ model DeviceHealth {
   screenshotsEnabled  Boolean?
   lastScreenshotError String?
   notMonitored        Boolean         @default(false)
-  reportedState       String // agent's view: OK | DEGRADED | NOT_MONITORED
+  reportedState       String          @default("UNKNOWN") // agent's view: OK | DEGRADED | NOT_MONITORED
   changeKey           String?
   // Set by the liveness monitor (D2): HEALTHY, SILENT, ...
   healthState         String?
@@ -265,6 +265,7 @@ model DeviceHealth {
   updatedAt           DateTime        @updatedAt
 
   @@index([organisationId])
+  @@index([healthState])
 }
 
 // Health history: a row only when something changes (D1 agent reports, D2
