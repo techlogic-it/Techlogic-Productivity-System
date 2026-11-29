@@ -45,6 +45,10 @@ internal static class Program
             AgentLog.Error(LogCode.Unhandled, "unobserved task exception", e.Exception);
             e.SetObserved();
         };
+        // I3: ZIP of logs, diagnose report and redacted state on the desktop.
+        if (args.Any(x => x.Equals("--bundle", StringComparison.OrdinalIgnoreCase)))
+            return SupportBundle.Run(args);
+
         // I2: one command that tests everything and writes a report.
         if (args.Any(x => x.Equals("--diagnose", StringComparison.OrdinalIgnoreCase)))
             return Diagnose.Run(args, show: !args.Contains("--no-window"));
