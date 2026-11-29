@@ -189,3 +189,27 @@ public class ReliableSpoolTests
         Assert.Equal(2, Agent.ConfirmedIds(doc.RootElement, sent).Count);
     }
 }
+
+public class HangMonitorTests
+{
+    [Fact]
+    public void Loop_past_its_limit_is_reported()
+    {
+        HangMonitor.ResetForTests();
+        HangMonitor.Watch("sample", () => 25_000);
+        var start = AgentClock.AwakeMs;
+        Assert.Null(HangMonitor.Check(start + 20_000));
+        var stalled = HangMonitor.Check(start + 26_000);
+        Assert.NotNull(stalled);
+        Assert.Equal("sample", stalled!.Value.loop);
+    }
+
+    [Fact]
+    public void A_beat_resets_the_clock()
+    {
+        HangMonitor.ResetForTests();
+        HangMonitor.Watch("upload", () => 1_000);
+        HangMonitor.Beat("upload");
+        Assert.Null(HangMonitor.Check(AgentClock.AwakeMs + 500));
+    }
+}

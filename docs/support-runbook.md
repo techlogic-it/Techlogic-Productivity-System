@@ -71,6 +71,9 @@ Informational codes (`STARTUP`, `SHUTDOWN`, `CONFIG`, `IDENTITY`, `ENROLL`, `POL
 | `FATAL` (Error, agent exits) | Startup could not continue | Usually follows `CONFIG_INVALID` or, with `--once`, a failed enrolment | Fix the code logged just before it | Any `FATAL` not explained by the line before |
 | `UNHANDLED` (Error) | An unexpected exception was caught and logged | A bug | Restart the agent (log out and in) | Always: attach the log |
 | `LOOP_ERROR` (Error) | One step (sample, upload, screenshot) failed; the agent carried on. Logged on the 1st and every 20th failure | Depends on the step named in the message | If it repeats (count in the message keeps rising), restart the agent | Count above 100, or it returns after a restart |
+| `LOOP_STALLED` (Error, agent exits with code 3) | A capture or upload loop froze (D4); the agent exits so it is restarted | A bug or a stuck Windows call | None: the watchdog (D3) or the next sign-in restarts it | More than once a day on one PC: send the log |
+| `SPOOL_TRUNCATED` | The offline spool hit 50 MB or 14 days and the oldest events were dropped (A8) | PC offline for a long time | Get the PC online | Always: data was lost |
+| `EVENTS_REJECTED` / `EVENTS_QUARANTINED` | The server refused some events as invalid; they were moved to `agent.quarantine.jsonl` (A9) | A bug, or a badly wrong PC clock | Check the PC clock | Always: attach `agent.quarantine.jsonl` |
 | `LOOP_RESTARTED` (Error) | The capture loop crashed and was restarted after 10 s | A bug | None needed; tracking continues | More than 3 a day on one PC |
 
 ### Enrolment and authentication
