@@ -38,6 +38,7 @@ import { attendanceRows, attendanceCsv } from '../lib/attendance-report.js';
 import { presenceBoard, latestEventByEmployee, classifierFor } from '../lib/presence.js';
 import { validateRange, startRecompute, runWithProgress } from '../lib/recompute.js';
 import { bouncesForCompany } from '../lib/email-events.js';
+import { cleanupSuggestions, mergeDevices } from '../lib/device-cleanup.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -1456,6 +1457,38 @@ router.post(
     if (!visible) return res.status(404).json({ error: 'Not found' });
     await prisma.emailBounce.update({ where: { id: req.params.id }, data: { clearedAt: new Date(), clearedBy: req.portalUser.id } });
     res.json({ ok: true });
+  }),
+);
+
+// ── G11: duplicate and stale devices (company admin and provider staff) ─────
+
+router.get(
+  '/devices/cleanup',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    res.json(await cleanupSuggestions(orgId));
+  }),
+);
+
+// { keepId, mergeIds: [] }: move everything to keepId and remove the others.
+router.post(
+  '/devices/merge',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const { keepId, mergeIds } = req.body || {};
+    if (!keepId || !Array.isArray(mergeIds) || !mergeIds.length) return res.status(400).json({ error: 'keepId and mergeIds are required' });
+    try {
+      const result = await mergeDevices(orgId, String(keepId), mergeIds.map(String));
+      await logAccess(req.portalUser, 'MERGE_DEVICES', { organisationId: orgId, meta: { keepId, mergeIds, ...result } });
+      res.json({ ok: true, ...result });
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
   }),
 );
 
