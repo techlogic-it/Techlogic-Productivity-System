@@ -14,30 +14,69 @@ export function generateAgentToken() {
   return crypto.randomBytes(32).toString('base64url');
 }
 
+// Machine-readable refusal codes (story G4). The agent acts on `code`, not on
+// the HTTP status or the human-readable `error`, so treat these as a contract:
+//   token_invalid   401  token missing or unknown      -> re-enrol with the saved key
+//   device_disabled 403  an admin disabled the device  -> stop uploading, keep heartbeat, wait
+//   device_retired  410  device retired for good       -> stop capture, clear spool, stay idle
+// Documented in docs/agent-auth-errors.md.
+export const AGENT_AUTH_ERRORS = Object.freeze({
+  token_invalid: { status: 401, error: 'Invalid or missing agent token' },
+  device_disabled: { status: 403, error: 'Device is disabled' },
+  device_retired: { status: 410, error: 'Device is retired' },
+});
+
+function refuse(res, code) {
+  const { status, error } = AGENT_AUTH_ERRORS[code];
+  return res.status(status).json({ code, error });
+}
+
+// Pure decision used by the middleware, exported for tests. Returns null when
+// the device may proceed, otherwise the refusal code.
+export function agentAuthDecision(device, { allowDisabled = false } = {}) {
+  if (!device) return 'token_invalid';
+  if (device.status === 'ACTIVE') return null;
+  if (device.status === 'RETIRED') return 'device_retired';
+  if (device.status === 'DISABLED') return allowDisabled ? null : 'device_disabled';
+  return 'device_disabled'; // unknown future status: refuse, but do not tell the agent to re-enrol
+}
+
+export function bearerToken(header) {
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  const token = header.slice('Bearer '.length).trim();
+  return token || null;
+}
+
+const findDeviceByTokenHash = (agentTokenHash) =>
+  prisma.monitoredDevice.findUnique({ where: { agentTokenHash } });
+
+// Builds the agent auth middleware. `allowDisabled` lets a disabled device
+// through (used by /heartbeat, story D1, so a disabled PC still reports in and
+// resumes by itself when re-enabled). Retired devices are always refused.
+// `findDevice` is injectable for tests; production looks the hash up in Postgres.
+export function agentAuth({ allowDisabled = false, findDevice = findDeviceByTokenHash } = {}) {
+  return async function authenticateAgentMiddleware(req, res, next) {
+    try {
+      const token = bearerToken(req.headers.authorization);
+      if (!token) return refuse(res, 'token_invalid');
+
+      const device = await findDevice(hashAgentToken(token));
+
+      const code = agentAuthDecision(device, { allowDisabled });
+      if (code) return refuse(res, code);
+
+      req.device = device;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 // Authenticates an agent request by its device token. Attaches req.device.
 // Distinct from the human `authenticate` middleware — agents never present an
 // Entra JWT.
-export async function authenticateAgent(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'No agent token provided' });
-    }
-    const token = authHeader.slice('Bearer '.length).trim();
-    if (!token) return res.status(401).json({ error: 'No agent token provided' });
+export const authenticateAgent = agentAuth();
 
-    const device = await prisma.monitoredDevice.findUnique({
-      where: { agentTokenHash: hashAgentToken(token) },
-    });
-
-    if (!device) return res.status(401).json({ error: 'Invalid agent token' });
-    if (device.status !== 'ACTIVE') {
-      return res.status(403).json({ error: `Device is ${device.status.toLowerCase()}` });
-    }
-
-    req.device = device;
-    next();
-  } catch (err) {
-    next(err);
-  }
-}
+// For endpoints that disabled devices may still call (heartbeat).
+export const authenticateAgentAllowDisabled = agentAuth({ allowDisabled: true });
