@@ -21,6 +21,7 @@ import {
 import { generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js';
 import { sendDigest, emailConfigured } from '../lib/digests.js';
 import { sendEmail } from '../lib/email.js';
+import { DEFAULT_RULES, rulesFor } from '../lib/alerts.js';
 import { signedScreenshotUrls, screenshotsAvailableFor, storageStatusFor } from '../lib/screenshots.js';
 
 const router = Router();
@@ -1008,6 +1009,60 @@ router.post(
       tags: ['test'],
     });
     res.json({ ok: true, mode: result.mode, recipients: result.recipients, emailConfigured });
+  }),
+);
+
+// ── Alerts (E2) ─────────────────────────────────────────────────────────────
+// Open and recent alerts for the caller's company (provider: ?organisationId=).
+router.get(
+  '/alerts',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const state = req.query.state === 'all' ? undefined : { in: ['OPEN', 'ACKNOWLEDGED'] };
+    const alerts = await prisma.alert.findMany({
+      where: { organisationId: orgId, ...(state ? { state } : {}) },
+      orderBy: { firstSeenAt: 'desc' },
+      take: 200,
+    });
+    res.json(alerts);
+  }),
+);
+
+// Effective alert rules (defaults plus this company's changes).
+router.get(
+  '/alert-rules',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    res.json(Object.values(await rulesFor(orgId)));
+  }),
+);
+
+// Change one rule: { enabled?, threshold?, extraRecipients? }.
+router.put(
+  '/alert-rules/:type',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    const type = req.params.type;
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    if (!DEFAULT_RULES[type]) return res.status(404).json({ error: 'Unknown alert rule' });
+    if (DEFAULT_RULES[type].locked) return res.status(403).json({ error: 'This rule is managed by Techlogic' });
+    const { enabled, threshold, extraRecipients } = req.body || {};
+    const data = {
+      ...(enabled !== undefined ? { enabled: !!enabled } : {}),
+      ...(threshold && typeof threshold === 'object' ? { threshold } : {}),
+      ...(extraRecipients !== undefined ? { extraRecipients: String(extraRecipients || '').slice(0, 1000) } : {}),
+    };
+    await prisma.alertRule.upsert({
+      where: { organisationId_type: { organisationId: orgId, type } },
+      create: { organisationId: orgId, type, enabled: data.enabled ?? true, threshold: data.threshold, extraRecipients: data.extraRecipients },
+      update: data,
+    });
+    res.json((await rulesFor(orgId))[type]);
   }),
 );
 

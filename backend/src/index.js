@@ -15,7 +15,8 @@ import { runMonitoringRollup, runMonitoringRetention } from './lib/monitoring-ro
 import { runDigests } from './lib/digests.js';
 import { runNotMonitoredAlerts } from './lib/not-monitored.js';
 import { runEmailOutbox, providerName } from './lib/email.js';
-import { runLivenessMonitor } from './lib/liveness.js';
+import { runLivenessMonitor, onHealthStateChange } from './lib/liveness.js';
+import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
 
 const app = express();
@@ -76,8 +77,13 @@ app.listen(PORT, () => {
   // digest once, at its local send hour (de-duped via *SentOn markers).
   setInterval(() => runDigests().catch((e) => console.error('[digests]', e.message)), 15 * 60 * 1000);
   // Liveness monitor (D2): classify every device every 5 min.
-  setTimeout(() => runLivenessMonitor().catch((e) => console.error('[liveness]', e.message)), 45000);
-  setInterval(() => runLivenessMonitor().catch((e) => console.error('[liveness]', e.message)), 5 * 60 * 1000);
+  // ...and alerts (E2): health changes open/resolve alerts; other checks follow each run.
+  onHealthStateChange(handleHealthChange);
+  const healthTick = () => runLivenessMonitor()
+    .then(() => runAlertChecks())
+    .catch((e) => console.error('[liveness/alerts]', e.message));
+  setTimeout(healthTick, 45000);
+  setInterval(healthTick, 5 * 60 * 1000);
   // Email outbox (E1): deliver queued emails every 30 s, with retries.
   console.log(`[email] provider: ${providerName}`);
   setInterval(() => runEmailOutbox().catch((e) => console.error('[email-outbox]', e.message)), 30 * 1000);

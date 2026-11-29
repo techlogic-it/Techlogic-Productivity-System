@@ -307,6 +307,41 @@ model EmailOutbox {
   @@index([status, nextAttemptAt])
 }
 
+// Per-company override of an alert rule (E2). Defaults live in code
+// (lib/alerts.js DEFAULT_RULES); a row only exists when a company changed one.
+model AlertRule {
+  id              String   @id @default(uuid())
+  organisationId  String
+  type            String
+  enabled         Boolean  @default(true)
+  threshold       Json? // e.g. { "thresholdMinutes": 120 }
+  extraRecipients String? // comma-separated extra addresses
+  updatedAt       DateTime @updatedAt
+
+  @@unique([organisationId, type])
+}
+
+// One problem (E2, E3). One open alert per company/device/type.
+model Alert {
+  id             String    @id @default(uuid())
+  organisationId String?
+  deviceId       String?
+  employeeId     String?
+  type           String
+  state          String // OPEN | ACKNOWLEDGED | RESOLVED
+  firstSeenAt    DateTime
+  lastNotifiedAt DateTime?
+  notifyCount    Int       @default(0)
+  acknowledgedAt DateTime?
+  acknowledgedBy String?
+  resolvedAt     DateTime?
+  details        Json?
+  createdAt      DateTime  @default(now())
+
+  @@index([organisationId, state])
+  @@index([deviceId, type, state])
+}
+
 enum DeviceDisabledReason {
   BY_ADMIN
   PERSON_REMOVED
