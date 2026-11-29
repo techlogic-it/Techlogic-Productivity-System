@@ -326,8 +326,8 @@ internal static class Program
             try { await Task.Delay(wait, token); }
             catch (TaskCanceledException) { break; }
 
-            // Disabled or retired (A2): capture nothing until re-enabled.
-            if (agent.Mode != DeviceMode.Active)
+            // Disabled or retired (A2), or not monitored (A11): capture nothing.
+            if (agent.Mode != DeviceMode.Active || agent.NotMonitored)
             {
                 agent.DiscardCurrent();
                 HangMonitor.Beat("sample");
@@ -352,7 +352,8 @@ internal static class Program
             HangMonitor.Beat("upload");
             try { await Task.Delay(TimeSpan.FromSeconds(1), token); }
             catch (TaskCanceledException) { break; }
-            if ((DateTime.UtcNow - last).TotalSeconds < Math.Max(1, policy.Current.UploadIntervalSec)) continue;
+            var every = agent.NotMonitored ? Agent.NotMonitoredProbeInterval.TotalSeconds : Math.Max(1, policy.Current.UploadIntervalSec);
+            if ((DateTime.UtcNow - last).TotalSeconds < every) continue;
             await GuardAsync("upload", agent.Flush);
             last = DateTime.UtcNow;
         }
@@ -786,6 +787,27 @@ internal sealed class Agent
 
     public const string LockedProcess = "LOCKED";
 
+    // A11: the server will not record this user (seat limit, removed by an
+    // admin). Pause capture, say why, and probe every 15 minutes.
+    public bool NotMonitored => _notMonitored;
+    public static readonly TimeSpan NotMonitoredProbeInterval = DeviceAuth.Scaled(TimeSpan.FromMinutes(15));
+    private volatile string? _notMonitoredReason;
+
+    private void SetNotMonitored(bool value, string? reason)
+    {
+        if (value == _notMonitored && reason == _notMonitoredReason) return;
+        var was = _notMonitored;
+        _notMonitored = value;
+        _notMonitoredReason = value ? (reason ?? "unknown") : null;
+        if (value)
+        {
+            AgentLog.Warn(LogCode.NotMonitored, $"not_monitored: {_notMonitoredReason}. The server is not recording this user; capture paused, checking again every {NotMonitoredProbeInterval.TotalMinutes:0} min");
+            lock (_sync) { _current = null; }
+        }
+        else if (was) AgentLog.Info(LogCode.NotMonitored, "the server accepts this user again; capture resumed");
+        Heartbeat?.Wake();
+    }
+
     // What the heartbeat reports (D1). Field names are the server's contract.
     public object HealthSnapshot()
     {
@@ -817,6 +839,7 @@ internal sealed class Agent
             screenshotsEnabled = policy.CollectScreenshots,
             lastScreenshotError = _lastScreenshotError,
             notMonitored = _notMonitored,
+            notMonitoredReason = _notMonitoredReason, // A11
             spoolTruncated = _spoolTruncated, // A8
         };
     }
@@ -1061,7 +1084,9 @@ internal sealed class Agent
             // Events still in memory only when the spool could not be written.
             pending.AddRange(_buffer.Take(Math.Max(0, maxBatch - pending.Count)));
         }
-        if (pending.Count == 0 && sessions.Count == 0) return (true, false);
+        // A11: while not monitored, an empty upload is the probe that tells us
+        // when the server accepts this user again (seat freed, re-enabled).
+        if (pending.Count == 0 && sessions.Count == 0 && !_notMonitored) return (true, false);
 
         var employee = new Dictionary<string, object?>
         {
@@ -1122,7 +1147,8 @@ internal sealed class Agent
             var root = doc.RootElement;
             var done = ConfirmedIds(root, pending, Quarantine);
             var accepted = root.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
-            _notMonitored = root.TryGetProperty("notMonitored", out var nm) && nm.ValueKind == JsonValueKind.True;
+            SetNotMonitored(root.TryGetProperty("notMonitored", out var nm) && nm.ValueKind == JsonValueKind.True,
+                root.TryGetProperty("notMonitoredReason", out var nmr) && nmr.ValueKind == JsonValueKind.String ? nmr.GetString() : null);
             _lastUploadAt = DateTime.UtcNow;
             if (_uploadFailures > 0) Heartbeat?.Wake(); // recovered
 
