@@ -189,6 +189,7 @@ internal static class LogCode
     public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";
+    public const string LoopStalled = "LOOP_STALLED";
     // Network failure kinds (A5), from AgentNetworkException.Code.
     public const string ProxyAuthRequired = "PROXY_AUTH_REQUIRED";
     public const string ProxyError = "PROXY_ERROR";

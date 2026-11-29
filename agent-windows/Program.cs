@@ -123,6 +123,8 @@ internal static class Program
             using var cts = new CancellationTokenSource();
             var bootstrap = Task.Run(() => ManageConnection(cfg, state, id, policy, auth, cts.Token));
             var backgroundLoop = Task.Run(() => SuperviseBackgroundLoop(agent, policy, cts.Token));
+            // D4: exit with code 3 if a loop freezes, so the watchdog restarts us.
+            HangMonitor.Start();
             // D1: health report every 5 min and on state changes.
             var heartbeat = new Heartbeat(cfg, state, auth, agent);
             agent.Heartbeat = heartbeat;
@@ -304,7 +306,10 @@ internal static class Program
 
     private static async Task SampleLoop(Agent agent, PolicyHolder policy, CancellationToken token)
     {
+        // D4: the sampler must tick within 3 intervals (+10 s slack).
+        HangMonitor.Watch("sample", () => (3L * Math.Max(1, policy.Current.SampleIntervalSec) + 10) * 1000);
         Guard("sample", agent.SampleOnce);
+        HangMonitor.Beat("sample");
         var next = DateTime.UtcNow;
         while (!token.IsCancellationRequested)
         {
@@ -325,9 +330,11 @@ internal static class Program
             if (agent.Mode != DeviceMode.Active)
             {
                 agent.DiscardCurrent();
+                HangMonitor.Beat("sample");
                 continue;
             }
             Guard("sample", agent.SampleOnce);
+            HangMonitor.Beat("sample");
         }
     }
 
@@ -336,9 +343,13 @@ internal static class Program
         // Checks every second against the CURRENT interval, so a policy that
         // arrives later (default 60 s -> company 30 s) applies straight away
         // instead of after one full old interval.
+        // D4: the uploader must come back within 3 intervals plus the longest a
+        // legitimate upload cycle can take on a slow network (10 batches x 60 s).
+        HangMonitor.Watch("upload", () => (3L * Math.Max(1, policy.Current.UploadIntervalSec) + 10 * 60 + 60) * 1000);
         var last = DateTime.UtcNow;
         while (!token.IsCancellationRequested)
         {
+            HangMonitor.Beat("upload");
             try { await Task.Delay(TimeSpan.FromSeconds(1), token); }
             catch (TaskCanceledException) { break; }
             if ((DateTime.UtcNow - last).TotalSeconds < Math.Max(1, policy.Current.UploadIntervalSec)) continue;
@@ -821,6 +832,9 @@ internal sealed class Agent
 #if DEBUG
         TestFaults.MaybeThrow("sample");
         if (Environment.GetEnvironmentVariable("AGENT_TEST_LOG_SAMPLES") == "1") AgentLog.Info("SAMPLE", "sample taken"); // A7 rhythm test
+        // D4 test: AGENT_TEST_HANG_AFTER=N freezes the sampler N s after start.
+        if (int.TryParse(Environment.GetEnvironmentVariable("AGENT_TEST_HANG_AFTER"), out var hangAfter) && (DateTime.UtcNow - AgentHealth.StartedAt).TotalSeconds > hangAfter)
+            Thread.Sleep(Timeout.Infinite);
 #endif
         var fg = Capture.GetForeground();
         var policy = _policy.Current;
