@@ -247,6 +247,14 @@ enum SessionEventType {
   LOGOUT
   LOCK
   UNLOCK
+  // C2: full agent set (agent C1 sends these)
+  SHUTDOWN
+  SLEEP
+  WAKE
+  REMOTE_CONNECT
+  REMOTE_DISCONNECT
+  AGENT_START
+  AGENT_STOP
 }
 
 enum AgentDeviceStatus {
@@ -517,6 +525,7 @@ model SessionEvent {
   createdAt     DateTime          @default(now())
 
   @@index([deviceId, occurredAt])
+  @@index([employeeId, occurredAt]) // C2: per-person timeline queries
 }
 
 // Pre-aggregated per-employee-per-day rollup that powers the dashboard.
