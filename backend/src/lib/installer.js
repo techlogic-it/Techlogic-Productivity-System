@@ -29,6 +29,7 @@ $Key = ${psQuote(key)}
 $ExeUrl = ${psQuote(exeUrl)}
 $ShaUrl = ${psQuote(shaUrl)}
 $InstallerVersion = '${INSTALLER_VERSION}'
+$Publisher = ${psQuote(process.env.AGENT_SIGNING_PUBLISHER || 'Techlogic')}
 $Dir = Join-Path $env:LOCALAPPDATA 'TechlogicProductivity'
 $Exe = Join-Path $Dir 'ProductivityAgent.exe'
 $Tmp = Join-Path $Dir 'ProductivityAgent.download'
@@ -102,7 +103,14 @@ if ($downloaded) {
     Write-Log 'WARNING: the server did not publish a checksum, so the download could not be verified.'
   }
   $sig = Get-AuthenticodeSignature -FilePath $Tmp
-  if ($sig.Status -eq 'Valid') { Write-Log "Signature valid: $($sig.SignerCertificate.Subject)" }
+  if ($sig.Status -eq 'Valid') {
+    # F1: a valid signature from someone else is as bad as a broken one.
+    if ($sig.SignerCertificate.Subject -notlike "*$Publisher*") {
+      Remove-Item $Tmp -Force -ErrorAction SilentlyContinue
+      Stop-Install 'WRONG_PUBLISHER' "The downloaded agent is signed by '$($sig.SignerCertificate.Subject)', not by $Publisher. Nothing was installed."
+    }
+    Write-Log "Signature valid: $($sig.SignerCertificate.Subject)"
+  }
   elseif ($sig.Status -eq 'NotSigned') { $Warnings += 'agent not signed'; Write-Log 'WARNING: the agent is not code-signed yet.' }
   else {
     Remove-Item $Tmp -Force -ErrorAction SilentlyContinue
