@@ -8,13 +8,19 @@ import { authenticateAgent, authenticateAgentAllowDisabled, generateAgentToken, 
 import { sanitizeHeartbeat, reportedState, changeKey, policyVersion } from '../lib/device-health.js';
 import { hashEnrollmentKey } from '../lib/enrollment.js';
 import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStorageHealth } from '../lib/screenshots.js';
-import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
+import { effectiveScreenshotsEnabled, getMonitoringSettings } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents } from '../lib/activity-events.js';
 import { dirtyKeys, enqueue as enqueueRollup, cached } from '../lib/rollup-queue.js';
 
 const appCatalogue = cached(60_000, () => prisma.monitoredApp.findMany());
+const settingsCache = new Map();
+const settingsFor = (orgId) => {
+  const key = orgId || '__global__';
+  if (!settingsCache.has(key)) settingsCache.set(key, cached(60_000, () => getMonitoringSettings(orgId || null)));
+  return settingsCache.get(key)();
+};
 const RETENTION_DAYS = Number(process.env.MON_RETENTION_DAYS) || 90;
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecision, seatState } from '../lib/employee-status.js';
 import { recordNotMonitored, resolveNotMonitored } from '../lib/not-monitored.js';
@@ -456,7 +462,10 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
 
   // G8: recompute only the days this upload touched.
   if (activityRows.length) {
-    try { await enqueueRollup(dirtyKeys(activityRows)); }
+    try {
+      const tz = (await settingsFor(device.organisationId))?.timezone || 'Europe/London'; // G9: local days
+      await enqueueRollup(dirtyKeys(activityRows, tz));
+    }
     catch (e) { console.error(`[ingest] could not queue rollup for device ${device.id}: ${e.message}`); }
   }
   res.json({

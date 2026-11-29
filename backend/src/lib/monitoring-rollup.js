@@ -262,6 +262,30 @@ export function localTimeInfo(date, timezone) {
   return { dayNum: WEEKDAY_NUM[v('weekday')] || 0, minutesOfDay: Number(v('hour')) * 60 + Number(v('minute')) };
 }
 
+// G9: the local calendar date (YYYY-MM-DD) of an instant in `timezone`.
+export function localDate(ms, timezone) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms));
+  const v = (t) => parts.find((p) => p.type === t)?.value;
+  return `${v('year')}-${v('month')}-${v('day')}`;
+}
+
+// G9: split [startMs, endMs) at local midnights, so a segment that crosses
+// midnight counts on both days. Returns [{ startMs, endMs, date }].
+export function splitAtLocalMidnight(startMs, endMs, timezone) {
+  const out = [];
+  let cursor = startMs;
+  let guard = 0;
+  while (cursor < endMs && guard++ < 400) {
+    const { minutesOfDay } = localTimeInfo(new Date(cursor), timezone);
+    const secOfDay = minutesOfDay * 60 + Math.floor(cursor / 1000) % 60;
+    const toMidnight = (86400 - secOfDay) * 1000 - (cursor % 1000);
+    const boundary = Math.min(endMs, cursor + Math.max(1000, toMidnight));
+    out.push({ startMs: cursor, endMs: boundary, date: localDate(cursor, timezone) });
+    cursor = boundary;
+  }
+  return out;
+}
+
 // Split an interval's seconds into "inside office hours" vs "overtime".
 // Non-working days are entirely overtime. Intervals are short, so we treat the
 // whole interval as starting at its local start time (no DST split mid-interval).
@@ -430,19 +454,21 @@ export async function runMonitoringRollup({ mode = process.env.MON_ROLLUP_MODE |
   if (!dirty.length) return { mode, dirtyDays: 0, eventsProcessed: 0, summariesUpserted: 0 };
   const keys = new Set(dirty.map((r) => `${r.employeeId}|${dateOnly(r.summaryDate).toISOString()}`));
   const times = dirty.map((r) => dateOnly(r.summaryDate).getTime());
-  const from = new Date(Math.min(...times));
-  const to = new Date(Math.max(...times) + 86400_000);
-  const candidates = await prisma.activityEvent.findMany({
+  // A local day can start up to 14 h either side of UTC midnight, and a
+  // segment may begin the evening before (G9): load a margin and let
+  // rollupEvents keep only the dirty local days.
+  const from = new Date(Math.min(...times) - 2 * 86400_000);
+  const to = new Date(Math.max(...times) + 2 * 86400_000);
+  const events = await prisma.activityEvent.findMany({
     where: { employeeId: { in: [...new Set(dirty.map((r) => r.employeeId))] }, startTime: { gte: from, lt: to } },
   });
-  const events = candidates.filter((e) => keys.has(`${e.employeeId}|${dateOnly(e.startTime).toISOString()}`));
-  const result = await rollupEvents(events);
+  const result = await rollupEvents(events, keys);
   await releaseDirty(dirty);
   return { mode, dirtyDays: dirty.length, ...result };
 }
 
 // Recompute ActivitySummary rows for the employee-days present in `events`.
-async function rollupEvents(events) {
+async function rollupEvents(events, onlyKeys = null) {
   const { byOrg, byGroup, defaultCfg } = await loadOrgConfigs();
 
   // Resolve each employee's tenant once: drives both the per-org office-hours
@@ -509,14 +535,21 @@ async function rollupEvents(events) {
   // Collect each employee-day's raw events; the per-day aggregation (with
   // cross-device de-dup) happens after, in aggregateEmployeeDay.
   // group key = `${employeeId}|${YYYY-MM-DD}`
+  // G9: grouped by the LOCAL date in the employee's timezone, and split at
+  // local midnight, so 23:30-00:30 counts half on each day. summaryDate is the
+  // local date stored as UTC midnight of that date.
   const groups = new Map();
   for (const e of events) {
-    const day = dateOnly(e.startTime);
-    const key = `${e.employeeId}|${day.toISOString()}`;
-    if (!groups.has(key)) groups.set(key, { employeeId: e.employeeId, summaryDate: day, raw: [] });
+    const tz = cfgForEmp(e.employeeId).timezone || 'Europe/London';
     const startMs = new Date(e.startTime).getTime();
     const sec = Math.max(1, e.durationSec || 0);
-    groups.get(key).raw.push({ processName: e.processName, windowTitle: e.windowTitle, isIdle: e.isIdle, startMs, endMs: startMs + sec * 1000 });
+    for (const piece of splitAtLocalMidnight(startMs, startMs + sec * 1000, tz)) {
+      const day = new Date(`${piece.date}T00:00:00Z`);
+      const key = `${e.employeeId}|${day.toISOString()}`;
+      if (onlyKeys && !onlyKeys.has(key)) continue;
+      if (!groups.has(key)) groups.set(key, { employeeId: e.employeeId, summaryDate: day, raw: [] });
+      groups.get(key).raw.push({ processName: e.processName, windowTitle: e.windowTitle, isIdle: e.isIdle, startMs: piece.startMs, endMs: piece.endMs });
+    }
   }
 
   // Tenant + customer are denormalised onto each summary (resolved above via

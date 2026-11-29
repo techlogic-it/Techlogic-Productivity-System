@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirtyKeys, cached } from '../src/lib/rollup-queue.js';
 
-test('dirty keys: one per employee and UTC day', () => {
+test('dirty keys: one per employee and local day (London, winter = UTC)', () => {
   const keys = dirtyKeys([
     { employeeId: 'e1', startTime: new Date('2026-11-30T08:00:00Z') },
     { employeeId: 'e1', startTime: new Date('2026-11-30T17:00:00Z') },
