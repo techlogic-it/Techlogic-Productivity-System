@@ -462,10 +462,11 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
   });
 
   // G8: recompute only the days this upload touched.
-  if (activityRows.length) {
+  // C3: session events change attendance figures, so they dirty their day too.
+  if (activityRows.length || sessionRows.length) {
     try {
       const tz = (await settingsFor(device.organisationId))?.timezone || 'Europe/London'; // G9: local days
-      await enqueueRollup(dirtyKeys(activityRows, tz));
+      await enqueueRollup(dirtyKeys([...activityRows, ...sessionRows.map((s) => ({ employeeId: s.employeeId, startTime: s.occurredAt }))], tz));
     }
     catch (e) { console.error(`[ingest] could not queue rollup for device ${device.id}: ${e.message}`); }
   }
