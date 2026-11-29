@@ -32,7 +32,17 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
 app.use(cors({ origin: process.env.FRONTEND_URL || true }));
-app.use(express.json({ limit: '5mb' }));
+// H4: real client IPs behind the hosting proxy (per-IP rate limits).
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
+// H4: body limits per route. Screenshots parse their own (6 MB) in
+// routes/monitoring.js; ingest batches up to 1000 events get 3 MB;
+// everything else 1 MB.
+const jsonDefault = express.json({ limit: '1mb' });
+const jsonIngest = express.json({ limit: '3mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/monitoring/screenshot') return next();
+  return (req.path === '/api/monitoring/ingest' ? jsonIngest : jsonDefault)(req, res, next);
+});
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
 // D7: liveness (process up) and readiness (database, storage, email, jobs).
