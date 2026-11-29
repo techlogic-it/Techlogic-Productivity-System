@@ -121,3 +121,71 @@ public class VersionTests
     public void Version_comes_from_the_assembly() =>
         Assert.Equal("win-" + typeof(AgentInfo).Assembly.GetName().Version!.ToString(3), AgentInfo.Version);
 }
+
+public class ReliableSpoolTests
+{
+    private static Event E(string id, DateTime start) => new() { clientEventId = id, processName = "X.EXE", startTime = start.ToString("O"), endTime = start.AddSeconds(5).ToString("O"), durationSec = 5 };
+    private static string NewPath() => Path.Combine(Path.GetTempPath(), $"spool-{Guid.NewGuid()}.jsonl");
+
+    [Fact]
+    public void RemoveIds_removes_only_confirmed_events()
+    {
+        var path = NewPath();
+        try
+        {
+            var now = DateTime.UtcNow;
+            Spool.Append(path, new[] { E("a", now), E("b", now), E("c", now) });
+            Spool.RemoveIds(path, new HashSet<string> { "a", "c" });
+            Assert.Equal(new[] { "b" }, Spool.ReadAll(path).Select(e => e.clientEventId));
+            Assert.False(File.Exists(path + ".tmp"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Old_events_are_dropped_after_14_days()
+    {
+        var path = NewPath();
+        try
+        {
+            Spool.Append(path, new[] { E("old", DateTime.UtcNow.AddDays(-15)), E("new", DateTime.UtcNow) });
+            Assert.Equal(1, Spool.EnforceLimits(path, Spool.MaxBytes, Spool.MaxAge));
+            Assert.Equal(new[] { "new" }, Spool.ReadAll(path).Select(e => e.clientEventId));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Size_cap_drops_oldest_first()
+    {
+        var path = NewPath();
+        try
+        {
+            var now = DateTime.UtcNow;
+            Spool.Append(path, Enumerable.Range(0, 100).Select(i => E($"e{i}", now.AddSeconds(i))));
+            var dropped = Spool.EnforceLimits(path, 5_000, Spool.MaxAge);
+            var left = Spool.ReadAll(path);
+            Assert.True(dropped > 0);
+            Assert.True(new FileInfo(path).Length <= 5_000);
+            Assert.Equal("e99", left[^1].clientEventId); // newest kept
+            Assert.Equal(100 - dropped, left.Count);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Confirmed_ids_use_accepted_and_rejected_lists()
+    {
+        var sent = new[] { E("a", DateTime.UtcNow), E("b", DateTime.UtcNow), E("c", DateTime.UtcNow) };
+        using var doc = System.Text.Json.JsonDocument.Parse("{\"accepted\":[\"a\"],\"rejected\":[{\"id\":\"b\",\"reason\":\"bad\"}]}");
+        Assert.Equal(new HashSet<string> { "a", "b" }, Agent.ConfirmedIds(doc.RootElement, sent));
+    }
+
+    [Fact]
+    public void Old_servers_without_lists_confirm_the_whole_batch()
+    {
+        var sent = new[] { E("a", DateTime.UtcNow), E("b", DateTime.UtcNow) };
+        using var doc = System.Text.Json.JsonDocument.Parse("{\"acceptedEvents\":2}");
+        Assert.Equal(2, Agent.ConfirmedIds(doc.RootElement, sent).Count);
+    }
+}

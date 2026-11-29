@@ -333,11 +333,17 @@ internal static class Program
 
     private static async Task UploadLoop(Agent agent, PolicyHolder policy, CancellationToken token)
     {
+        // Checks every second against the CURRENT interval, so a policy that
+        // arrives later (default 60 s -> company 30 s) applies straight away
+        // instead of after one full old interval.
+        var last = DateTime.UtcNow;
         while (!token.IsCancellationRequested)
         {
-            try { await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, policy.Current.UploadIntervalSec)), token); }
+            try { await Task.Delay(TimeSpan.FromSeconds(1), token); }
             catch (TaskCanceledException) { break; }
+            if ((DateTime.UtcNow - last).TotalSeconds < Math.Max(1, policy.Current.UploadIntervalSec)) continue;
             await GuardAsync("upload", agent.Flush);
+            last = DateTime.UtcNow;
         }
     }
 
@@ -658,6 +664,7 @@ internal sealed class Agent
     private volatile bool _locked, _notMonitored;
     private DateTime? _lastUploadAt;
     private volatile string? _lastScreenshotError;
+    private int _spoolTruncated; // A8: events dropped because the spool hit its limit
 
     public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth)
     {
@@ -747,6 +754,7 @@ internal sealed class Agent
             screenshotsEnabled = policy.CollectScreenshots,
             lastScreenshotError = _lastScreenshotError,
             notMonitored = _notMonitored,
+            spoolTruncated = _spoolTruncated, // A8
         };
     }
 
@@ -901,12 +909,15 @@ internal sealed class Agent
     }
 
     // Returns true when everything taken was uploaded (or there was nothing to send).
+    // A8: every event goes to the spool on disk BEFORE it is uploaded, and is
+    // removed by id only when the server confirms it (accepted, or rejected as
+    // invalid by G6). A crash at any point leaves unconfirmed events on disk
+    // to be sent again; the server de-duplicates on clientEventId. While a
+    // backlog exists, up to 10 batches go per upload cycle.
+    private const int MaxBatchesPerFlush = 10;
+
     private async Task<bool> FlushLocked()
     {
-        List<Event> pending;
-        List<SessionEventRecord> sessions;
-        int fromSpool, fromMemory, sessionFromSpool, sessionFromMemory;
-        bool spoolRead;
         lock (_sync)
         {
             if (Mode == DeviceMode.Retired)
@@ -924,42 +935,53 @@ internal sealed class Agent
             CloseSegment(end);
             if (open is not null && end != _lastSampleWall)
                 _current = new Segment(open.ProcessName, open.WindowTitle, open.IsIdle, end);
+            TrySpoolBuffer(); // A8: on disk first; if the spool is locked they stay in memory and go up from there
             if (!HasToken || Mode == DeviceMode.Disabled)
             {
                 // Not enrolled yet (A1), re-enrolling or disabled (A2): keep everything
                 // on disk until the device is accepted again, then upload the backlog.
-                if (_buffer.Count > 0 && TrySpoolBuffer())
-                    AgentLog.Debug(LogCode.Offline, "not enrolled yet, events spooled");
                 return false;
             }
-            // If the spool is locked (antivirus, backup), upload just the in-memory
-            // events this time and leave the spool for a later flush (A3).
-            spoolRead = TryReadSpool(out var spooled);
-            var maxBatch = Math.Max(1, _policy.Current.MaxBatchSize);
-            // C1: session events first (few, and they matter for attendance).
-            List<SessionEventRecord> sessionSpooled;
-            try { sessionSpooled = Spool.ReadAll<SessionEventRecord>(_sessionSpool); }
-            catch (Exception ex) { sessionSpooled = new(); AgentLog.Debug(LogCode.SpoolLocked, $"could not read the session spool this time: {AgentLog.Describe(ex)}"); }
-            sessionFromSpool = Math.Min(sessionSpooled.Count, maxBatch);
-            sessionFromMemory = Math.Min(_sessionPending.Count, maxBatch - sessionFromSpool);
-            sessions = sessionSpooled.Take(sessionFromSpool).Concat(_sessionPending.Take(sessionFromMemory)).ToList();
-            maxBatch = Math.Max(0, maxBatch - sessions.Count);
-            fromSpool = Math.Min(spooled.Count, maxBatch);
-            fromMemory = Math.Min(_buffer.Count, maxBatch - fromSpool);
-            pending = spooled.Take(fromSpool).Concat(_buffer.Take(fromMemory)).ToList();
-            _buffer.RemoveRange(0, fromMemory); // taken; put back on failure
         }
-        if (pending.Count == 0 && sessions.Count == 0) return true;
-        var memoryPart = pending.Skip(fromSpool).ToList();
-
-        void PutBack(bool spool)
+        for (var i = 0; i < MaxBatchesPerFlush; i++)
         {
-            lock (_sync)
-            {
-                _buffer.InsertRange(0, memoryPart);
-                if (spool) TrySpoolBuffer();
-            }
+            var (ok, more) = await UploadOneBatch(includeSessions: i == 0);
+            if (!ok) return false;
+            if (!more) return true;
         }
+        return true;
+    }
+
+    // One ingest call. Returns ok=false on failure (nothing removed), and
+    // more=true when the spool still holds events after this batch.
+    private async Task<(bool ok, bool more)> UploadOneBatch(bool includeSessions)
+    {
+        List<Event> pending;
+        List<SessionEventRecord> sessions = new();
+        int sessionFromSpool = 0, sessionFromMemory = 0, spoolTotal;
+        lock (_sync)
+        {
+            // If the spool cannot be read (antivirus, backup), upload the
+            // in-memory events this time and leave the spool for later (A3).
+            TryReadSpool(out var spooled);
+            spoolTotal = spooled.Count;
+            var maxBatch = Math.Max(1, _policy.Current.MaxBatchSize);
+            if (includeSessions)
+            {
+                // C1: session events first (few, and they matter for attendance).
+                List<SessionEventRecord> sessionSpooled;
+                try { sessionSpooled = Spool.ReadAll<SessionEventRecord>(_sessionSpool); }
+                catch (Exception ex) { sessionSpooled = new(); AgentLog.Debug(LogCode.SpoolLocked, $"could not read the session spool this time: {AgentLog.Describe(ex)}"); }
+                sessionFromSpool = Math.Min(sessionSpooled.Count, maxBatch);
+                sessionFromMemory = Math.Min(_sessionPending.Count, maxBatch - sessionFromSpool);
+                sessions = sessionSpooled.Take(sessionFromSpool).Concat(_sessionPending.Take(sessionFromMemory)).ToList();
+                maxBatch = Math.Max(0, maxBatch - sessions.Count);
+            }
+            pending = spooled.Take(maxBatch).ToList();
+            // Events still in memory only when the spool could not be written.
+            pending.AddRange(_buffer.Take(Math.Max(0, maxBatch - pending.Count)));
+        }
+        if (pending.Count == 0 && sessions.Count == 0) return (true, false);
 
         var employee = new Dictionary<string, object?>
         {
@@ -977,10 +999,10 @@ internal sealed class Agent
             using var res = await AgentHttp.SendAsync(req, AgentHttp.UploadTimeout);
             if (_auth.Handle(res.StatusCode, await res.Content.ReadAsStringAsync(), "ingest"))
             {
-                // Refused (A2): keep the events for after re-enrol/re-enable,
+                // Refused (A2): events stay on disk for after re-enrol/re-enable,
                 // unless the device was retired (then they are discarded).
-                if (Mode == DeviceMode.Retired) lock (_sync) _buffer.Clear(); else PutBack(spool: true);
-                return false;
+                if (Mode == DeviceMode.Retired) lock (_sync) _buffer.Clear();
+                return (false, false);
             }
             if (!res.IsSuccessStatusCode)
             {
@@ -991,14 +1013,17 @@ internal sealed class Agent
 
             _auth.MarkAccepted();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
-            _notMonitored = doc.RootElement.TryGetProperty("notMonitored", out var nm) && nm.ValueKind == JsonValueKind.True;
+            var root = doc.RootElement;
+            var done = ConfirmedIds(root, pending);
+            var accepted = root.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
+            _notMonitored = root.TryGetProperty("notMonitored", out var nm) && nm.ValueKind == JsonValueKind.True;
             _lastUploadAt = DateTime.UtcNow;
             if (_uploadFailures > 0) Heartbeat?.Wake(); // recovered
+
             if (sessions.Count > 0)
             {
                 // Rejected session events (C2) are not retried: they would be rejected again.
-                if (doc.RootElement.TryGetProperty("rejectedSessionEvents", out var rej) && rej.ValueKind == JsonValueKind.Array && rej.GetArrayLength() > 0)
+                if (root.TryGetProperty("rejectedSessionEvents", out var rej) && rej.ValueKind == JsonValueKind.Array && rej.GetArrayLength() > 0)
                     AgentLog.Warn(LogCode.UploadFailed, $"server rejected {rej.GetArrayLength()} session event(s): {AgentLog.Truncate(rej.ToString())}");
                 lock (_sync) _sessionPending.RemoveRange(0, Math.Min(sessionFromMemory, _sessionPending.Count));
                 if (sessionFromSpool > 0)
@@ -1007,12 +1032,13 @@ internal sealed class Agent
                     catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not trim the session spool; events will be re-sent and de-duplicated", ex); }
                 }
             }
-            if (spoolRead && fromSpool > 0)
+            lock (_sync)
             {
+                _buffer.RemoveAll(e => done.Contains(e.clientEventId));
                 // A failed removal only means some events are sent again; the
                 // server de-duplicates on clientEventId.
-                try { Spool.RemoveFirst(_cfg.SpoolPath, fromSpool); }
-                catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not trim the spool; events will be re-sent and de-duplicated", ex); }
+                try { Spool.RemoveIds(_cfg.SpoolPath, done); }
+                catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not update the spool; events will be re-sent and de-duplicated", ex); }
             }
             if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed) { _state.Claimed = true; Program.TrySaveState(_cfg, _state); }
             if (_uploadFailures > 0)
@@ -1020,18 +1046,44 @@ internal sealed class Agent
             else
                 AgentLog.Debug(LogCode.Upload, $"uploaded {accepted} event(s)");
             _uploadFailures = 0;
-            return true;
+            var stillQueued = spoolTotal - Math.Min(spoolTotal, done.Count);
+            return (true, stillQueued > 0 && done.Count > 0);
         }
         catch (Exception ex)
         {
-            PutBack(spool: true);
             _uploadFailures++;
             if (_uploadFailures == 1) Heartbeat?.Wake(); // started failing
             // Log the first failure and then every 10th, so a long outage does not flood the log.
             if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
-                AgentLog.Warn(LogCode.For(ex, LogCode.Offline), $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept for retry", ex);
-            return false;
+                AgentLog.Warn(LogCode.For(ex, LogCode.Offline), $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept on disk for retry", ex);
+            return (false, false);
         }
+    }
+
+    // Ids the server is finished with: accepted, plus rejected as invalid (G6),
+    // which would be rejected again. Older servers send only a count: then a
+    // success means the whole batch was taken.
+    internal static HashSet<string> ConfirmedIds(JsonElement root, IReadOnlyList<Event> sent)
+    {
+        var ids = new HashSet<string>();
+        var hasLists = false;
+        if (root.TryGetProperty("accepted", out var acc) && acc.ValueKind == JsonValueKind.Array)
+        {
+            hasLists = true;
+            foreach (var x in acc.EnumerateArray()) if (x.ValueKind == JsonValueKind.String) ids.Add(x.GetString()!);
+        }
+        if (root.TryGetProperty("rejected", out var rej) && rej.ValueKind == JsonValueKind.Array)
+        {
+            hasLists = true;
+            var n = 0;
+            foreach (var x in rej.EnumerateArray())
+            {
+                if (x.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String) { ids.Add(id.GetString()!); n++; }
+            }
+            if (n > 0) AgentLog.Warn(LogCode.EventsRejected, $"server rejected {n} event(s) as invalid; they are dropped: {AgentLog.Truncate(rej.ToString())}");
+        }
+        if (!hasLists) foreach (var e in sent) ids.Add(e.clientEventId);
+        return ids;
     }
 
     // A10: Windows is ending the session (sign-out, shutdown, restart). Close
@@ -1069,6 +1121,13 @@ internal sealed class Agent
             Spool.Append(_cfg.SpoolPath, _buffer);
             _buffer.Clear();
             _spoolErrors = 0;
+            // A8: 50 MB or 14 days, oldest dropped first.
+            var dropped = Spool.EnforceLimits(_cfg.SpoolPath, Spool.MaxBytes, Spool.MaxAge);
+            if (dropped > 0)
+            {
+                _spoolTruncated += dropped;
+                AgentLog.Warn(LogCode.SpoolTruncated, $"offline spool over its limit ({Spool.MaxBytes / 1024 / 1024} MB or {Spool.MaxAge.TotalDays:0} days): dropped the {dropped} oldest event(s)");
+            }
             return true;
         }
         catch (Exception ex)
