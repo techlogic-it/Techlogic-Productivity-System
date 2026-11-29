@@ -8,6 +8,10 @@ import AppUsageBars from '../components/AppUsageBars';
 import { EmployeeDeviceBanner } from '../components/DeviceHealth';
 import DayStrip from '../components/DayStrip';
 import { SnoozeControl } from '../components/Snooze';
+
+// C4: session markers and locked/asleep shading on the day strip.
+const SESSION_MARKERS = { LOGIN: 'Signed in', LOGOUT: 'Signed out', SHUTDOWN: 'Shut down', WAKE: 'Woke', SLEEP: 'Went to sleep' };
+const AWAY_STYLE = { backgroundImage: 'repeating-linear-gradient(-45deg, #a5b4fc 0 2px, #e0e7ff 2px 6px)' };
 import { usePortalAuth } from '../PortalAuthContext';
 
 // Browsers are one process for every tab, so a per-process total would just say
@@ -44,6 +48,7 @@ export default function PortalEmployee() {
   const [events, setEvents] = useState([]);
   const [screenshots, setScreenshots] = useState([]);
   const [gapInfo, setGapInfo] = useState({ gaps: [] }); // G12
+  const [sessions, setSessions] = useState(null); // C4
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -95,6 +100,9 @@ export default function PortalEmployee() {
       .finally(() => setLoading(false));
     // Separate call — screenshots being off/unavailable shouldn't break the rest
     // of the page, so a failure here is swallowed rather than surfaced as `error`.
+    portalApi.get(`/monitoring/timeline/sessions?employeeId=${id}&date=${date}`)
+      .then((r) => setSessions(r.data || null))
+      .catch(() => setSessions(null));
     portalApi.get(`/monitoring/timeline/gaps?employeeId=${id}&date=${date}`)
       .then((r) => setGapInfo(r.data || { gaps: [] }))
       .catch(() => setGapInfo({ gaps: [] }));
@@ -256,10 +264,21 @@ export default function PortalEmployee() {
         {windowed && <button onClick={() => { setFromTime(''); setToTime(''); }} className="text-xs text-teal-700 hover:underline">Clear</button>}
       </div>
 
-      {!loading && (hasActivity || gapInfo.gaps?.length > 0) && (
+      {!loading && (hasActivity || gapInfo.gaps?.length > 0 || sessions?.events?.length > 0) && (
         <div className="bg-white rounded-xl border border-gray-200 p-4 mb-6">
-          <div className="font-semibold text-gray-700 text-sm mb-3">Day at a glance</div>
-          <DayStrip date={date} events={events} gaps={gapInfo.gaps || []} />
+          <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+            <div className="font-semibold text-gray-700 text-sm">Day at a glance</div>
+            {sessions && (
+              <div className="flex gap-4 text-xs text-gray-600">
+                <span>First sign-in <strong className="text-gray-800">{sessions.firstSignInAt ? fmtTime(sessions.firstSignInAt) : '-'}</strong>{sessions.signInEstimated && <span className="text-gray-400" title="No sign-in event: this is the first activity"> (est.)</span>}</span>
+                <span>Last sign-out <strong className="text-gray-800">{sessions.lastSignOutAt ? fmtTime(sessions.lastSignOutAt) : '-'}</strong></span>
+                <span>Time away <strong className="text-gray-800">{fmtDur(sessions.lockedSec)}</strong></span>
+              </div>
+            )}
+          </div>
+          <DayStrip date={date} events={events} gaps={gapInfo.gaps || []}
+            bands={(sessions?.away || []).map((p) => ({ ...p, label: 'Locked or asleep', style: AWAY_STYLE }))}
+            markers={(sessions?.events || []).filter((e) => SESSION_MARKERS[e.type]).map((e) => ({ at: e.at, label: SESSION_MARKERS[e.type] }))} />
         </div>
       )}
 

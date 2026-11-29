@@ -10,6 +10,8 @@ const fmtDay = (s) => new Date(`${s}T00:00:00Z`).toLocaleDateString('en-GB', { w
 // Date range for a preset.
 function rangeFor(preset) {
   const now = new Date();
+  if (preset === 'today') return [now, now];
+  if (preset === 'yesterday') { const y = new Date(now); y.setDate(now.getDate() - 1); return [y, y]; }
   if (preset === 'week') {
     const mon = new Date(now);
     mon.setDate(now.getDate() - ((now.getDay() + 6) % 7)); // Monday of this week
@@ -34,7 +36,7 @@ function fmtLastSeen(iso) {
 }
 function dateOnly(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 
-const TABS = [['late', 'Late arrivals'], ['notSeen', 'Not seen'], ['productivity', 'Productivity']];
+const TABS = [['attendance', 'Attendance'], ['late', 'Late arrivals'], ['notSeen', 'Not seen'], ['productivity', 'Productivity']];
 
 export default function PortalReports() {
   const navigate = useNavigate();
@@ -57,6 +59,7 @@ export default function PortalReports() {
   const [rows, setRows] = useState([]);
   const [notSeenRows, setNotSeenRows] = useState([]);
   const [productivityRows, setProductivityRows] = useState([]);
+  const [attendance, setAttendance] = useState({ rows: [], multiDay: false }); // C4
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expandedId, setExpandedId] = useState(null);
@@ -85,10 +88,11 @@ export default function PortalReports() {
     const q = new URLSearchParams({ fromDate, toDate });
     if (groupId) q.set('groupId', groupId);
     if (isProvider && companyId) q.set('organisationId', companyId);
-    const endpoint = tab === 'late' ? '/monitoring/late-report' : tab === 'notSeen' ? '/monitoring/no-activity' : '/monitoring/summary';
+    const endpoint = tab === 'attendance' ? '/monitoring/attendance' : tab === 'late' ? '/monitoring/late-report' : tab === 'notSeen' ? '/monitoring/no-activity' : '/monitoring/summary';
     portalApi.get(`${endpoint}?${q.toString()}`)
       .then((r) => {
-        if (tab === 'late') setRows(r.data?.rows || []);
+        if (tab === 'attendance') setAttendance(r.data || { rows: [], multiDay: false });
+        else if (tab === 'late') setRows(r.data?.rows || []);
         else if (tab === 'notSeen') setNotSeenRows(r.data?.rows || []);
         else setProductivityRows([...(r.data?.employees || [])].sort((a, b) => b.productiveSec - a.productiveSec));
       })
@@ -96,7 +100,20 @@ export default function PortalReports() {
       .finally(() => setLoading(false));
   }, [tab, fromDate, toDate, groupId, companyId]);
 
-  const PRESETS = [['week', 'This week'], ['month', 'This month'], ['7d', 'Last 7 days'], ['custom', 'Custom']];
+  // C4: CSV built by the server from the same rows as the table.
+  const exportAttendance = async () => {
+    const q = new URLSearchParams({ fromDate, toDate, format: 'csv' });
+    if (groupId) q.set('groupId', groupId);
+    if (isProvider && companyId) q.set('organisationId', companyId);
+    const r = await portalApi.get(`/monitoring/attendance?${q}`, { responseType: 'blob' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(r.data);
+    a.download = `attendance-${fromDate}_to_${toDate}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const PRESETS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['7d', 'Last 7 days'], ['custom', 'Custom']];
 
   return (
     <div className="max-w-5xl">
@@ -138,7 +155,9 @@ export default function PortalReports() {
       )}
 
       <p className="text-sm text-gray-500 mb-4">
-        {tab === 'late'
+        {tab === 'attendance'
+          ? 'Every monitored person with first sign-in, last sign-out and time away (locked or asleep while signed in). Over several days the times are averages across the days present. "est." means there was no sign-in event, so the first activity is used.'
+          : tab === 'late'
           ? "“Late” = the first activity of a working day starts after the company's office-start time. Non-working days and days with no activity are ignored."
           : tab === 'notSeen'
           ? 'Working days in range with nothing logged at all. "No data: agent not reporting" means the monitoring on their PC has stopped, so we cannot tell whether they worked (check the Devices page). "No sign-in recorded" means the PC was reporting normally but was not used (day off or working elsewhere).'
@@ -150,6 +169,41 @@ export default function PortalReports() {
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         {loading ? (
           <div className="p-6 text-gray-400 text-sm">Loading…</div>
+        ) : tab === 'attendance' ? (
+          attendance.rows.length === 0 ? (
+            <div className="p-6 text-gray-400 text-sm">No monitored people in scope.</div>
+          ) : (
+          <div className="overflow-x-auto">
+            <div className="flex justify-end px-3 pt-3">
+              <button onClick={exportAttendance} className="rounded-lg bg-gray-800 hover:bg-gray-700 text-white px-3 py-1.5 text-sm">Export CSV</button>
+            </div>
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
+                <tr>
+                  <th className="text-left font-medium px-3 py-2">Person</th>
+                  <th className="text-left font-medium px-3 py-2">Department</th>
+                  <th className="text-center font-medium px-3 py-2">First sign-in{attendance.multiDay ? ' (avg)' : ''}</th>
+                  <th className="text-center font-medium px-3 py-2">Last sign-out{attendance.multiDay ? ' (avg)' : ''}</th>
+                  <th className="text-right font-medium px-3 py-2">Time away</th>
+                  <th className="text-right font-medium px-3 py-2">Days present</th>
+                </tr>
+              </thead>
+              <tbody>
+                {attendance.rows.map((r) => (
+                  <tr key={r.employeeId} onClick={() => navigate(`/portal/employees/${r.employeeId}${attendance.multiDay ? '' : `?date=${fromDate}`}`)}
+                    className="border-t border-gray-100 hover:bg-gray-50 cursor-pointer">
+                    <td className="px-3 py-2 font-medium text-gray-800">{r.name}</td>
+                    <td className="px-3 py-2 text-gray-500">{r.department || '-'}</td>
+                    <td className="px-3 py-2 text-center tabular-nums">{r.firstSignIn || <span className="text-gray-300">-</span>}{r.estimated && <span className="text-xs text-gray-400"> est.</span>}</td>
+                    <td className="px-3 py-2 text-center tabular-nums">{r.lastSignOut || <span className="text-gray-300">-</span>}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-gray-600">{r.timeAway || '-'}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-gray-600">{r.daysPresent}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          )
         ) : tab === 'late' ? (
           rows.length === 0 ? (
             <div className="p-6 text-gray-400 text-sm">No tracked working days in this range.</div>

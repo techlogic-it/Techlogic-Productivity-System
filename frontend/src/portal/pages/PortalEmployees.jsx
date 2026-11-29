@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import portalApi from '../portalApi';
+import { LiveBadge } from '../components/LiveStatus';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
 import NotMonitoredBanner from '../components/NotMonitoredBanner';
 
@@ -48,14 +49,15 @@ export default function PortalEmployees() {
   const showSeats = org?.seatLimit != null && (user.role === 'ORG_ADMIN' || user.role === 'MANAGER');
   const atLimit = showSeats && usedSeats >= org.seatLimit;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     const r = await portalApi.get('/monitoring/employees');
     setEmployees(r.data || []);
     setLoading(false);
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  // C4: refresh every minute so the live status stays current.
+  useEffect(() => { load(); const t = setInterval(() => load(true), 60_000); return () => clearInterval(t); }, [load]);
 
   useEffect(() => {
     const orgId = org?.id;
@@ -144,6 +146,7 @@ export default function PortalEmployees() {
                 <th className="text-left font-medium px-4 py-2">Department</th>
                 <th className="text-left font-medium px-4 py-2">OS account</th>
                 <th className="text-left font-medium px-4 py-2">Installed</th>
+                <th className="text-left font-medium px-4 py-2">Now</th>
                 <th className="text-left font-medium px-4 py-2">Status</th>
                 <th className="px-4 py-2"></th>
               </tr>
@@ -156,6 +159,7 @@ export default function PortalEmployees() {
                   <td className="px-4 py-2 text-gray-600">{e.group?.name || '—'}</td>
                   <td className="px-4 py-2 text-gray-500 font-mono text-xs">{e.localAccountKey || '—'}</td>
                   <td className="px-4 py-2 text-gray-500 whitespace-nowrap">{fmtDate(installedAt(e))}</td>
+                  <td className="px-4 py-2 whitespace-nowrap">{e.isActive !== false && <LiveBadge live={e.live} />}</td>
                   <td className="px-4 py-2">
                     {e.isActive === false ? (
                       <span className="inline-block rounded-full px-2 py-0.5 text-xs font-semibold bg-gray-200 text-gray-600">Removed (seat freed)</span>

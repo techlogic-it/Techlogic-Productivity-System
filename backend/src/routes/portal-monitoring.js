@@ -32,6 +32,9 @@ import { validateSnooze, REASON_LABEL, ukBankHolidays, HOLIDAY_CALENDARS } from 
 import { coverageOverview } from '../lib/coverage.js';
 import { parseRoles } from '../lib/notification-prefs.js';
 import { alertOrgScope, alertWhere, listAlerts } from '../lib/alerts-view.js';
+import { liveStatus, latestSessionByEmployee } from '../lib/live-status.js';
+import { attendanceForDay } from '../lib/attendance.js';
+import { attendanceRows, attendanceCsv } from '../lib/attendance-report.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -648,11 +651,16 @@ router.get(
       include: {
         group: { select: { id: true, name: true } },
         organisation: { select: { id: true, name: true } },
-        primaryDevice: { select: { enrolledAt: true, lastSeenAt: true, deviceName: true } },
+        primaryDevice: { select: { enrolledAt: true, lastSeenAt: true, deviceName: true, health: { select: { healthState: true, healthStateSince: true, sessionState: true, sessionStateSince: true, lastHeartbeatAt: true } } } },
       },
       orderBy: { displayName: 'asc' },
     });
-    res.json(employees);
+    // C4: live status per person (Active, Idle, Locked, Signed out, Offline, Not reporting).
+    const lastSession = await latestSessionByEmployee(prisma, employees.map((e) => e.id)).catch(() => new Map());
+    res.json(employees.map((e) => {
+      const { health, ...primaryDevice } = e.primaryDevice || {};
+      return { ...e, primaryDevice: e.primaryDevice ? primaryDevice : null, live: liveStatus(health, lastSession.get(e.id)) };
+    }));
   }),
 );
 
@@ -741,6 +749,70 @@ router.get(
     const gaps = subtractCovered(gapPeriods([...(before ? [before] : []), ...inside], fromMs, toMs), covered)
       .map((g) => ({ start: new Date(g.startMs), end: new Date(g.endMs), state: g.state, label: GAP_LABEL }));
     res.json({ gaps, noDataSec: summary?.noDataSec || 0, coveragePct: coveragePct(tracked, summary?.noDataSec) });
+  }),
+);
+
+// C4: GET /timeline/sessions?employeeId=&date=YYYY-MM-DD. The day's session
+// events (markers), locked or asleep periods (shaded) and the day header.
+router.get(
+  '/timeline/sessions',
+  asyncHandler(async (req, res) => {
+    const { employeeId, date } = req.query;
+    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'employeeId and date (YYYY-MM-DD) are required' });
+    const emp = await prisma.monitoredEmployee.findFirst({ where: { id: employeeId, ...scopeFor(req.portalUser) }, select: { id: true, organisationId: true, groupId: true } });
+    if (!emp) return res.status(404).json({ error: 'Employee not found in your scope' });
+    const cfg = await officeConfigFor(emp.organisationId, emp.groupId);
+    const dayStartMs = localMidnightUtc(date, cfg.timezone);
+    const next = new Date(`${date}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + 1);
+    const dayEndMs = localMidnightUtc(next.toISOString().slice(0, 10), cfg.timezone);
+    const [events, before, summary] = await Promise.all([
+      prisma.sessionEvent.findMany({ where: { employeeId, occurredAt: { gte: new Date(dayStartMs), lt: new Date(dayEndMs) } }, orderBy: { occurredAt: 'asc' }, select: { type: true, occurredAt: true } }),
+      prisma.sessionEvent.findFirst({ where: { employeeId, occurredAt: { lt: new Date(dayStartMs), gte: new Date(dayStartMs - 7 * 86400_000) } }, orderBy: { occurredAt: 'desc' }, select: { type: true, occurredAt: true } }),
+      prisma.activitySummary.findUnique({ where: { employeeId_summaryDate: { employeeId, summaryDate: new Date(`${date}T00:00:00Z`) } } }),
+    ]);
+    const att = attendanceForDay([...(before ? [before] : []), ...events], [], { dayStartMs, dayEndMs });
+    await logAccess(req.portalUser, 'VIEW_SESSIONS', { targetEmployeeId: employeeId, meta: { date } });
+    res.json({
+      events: events.map((e) => ({ type: e.type, at: e.occurredAt })),
+      away: att.away.map((p) => ({ start: new Date(p.startMs), end: new Date(p.endMs) })),
+      firstSignInAt: summary?.firstSignInAt ?? att.firstSignInAt,
+      signInEstimated: summary ? summary.signInEstimated : att.signInEstimated,
+      lastSignOutAt: summary?.lastSignOutAt ?? att.lastSignOutAt,
+      lockedSec: summary?.lockedSec ?? att.lockedSec,
+    });
+  }),
+);
+
+// C4: GET /attendance?fromDate&toDate[&groupId][&organisationId][&format=csv].
+// Every monitored person in scope with first sign-in, last sign-out, time
+// away and days present. The CSV is built from the same rows as the screen.
+router.get(
+  '/attendance',
+  asyncHandler(async (req, res) => {
+    const empWhere = { ...scopeFor(req.portalUser), isActive: true };
+    const orgPick = providerOrgScope(req);
+    if (orgPick) empWhere.organisationId = orgPick;
+    if (req.query.groupId && ['PROVIDER_ADMIN', 'PROVIDER_SUPPORT', 'ORG_ADMIN', 'MANAGER'].includes(req.portalUser.role)) empWhere.groupId = req.query.groupId;
+    const to = req.query.toDate ? dateOnly(req.query.toDate) : dateOnly(new Date());
+    const from = req.query.fromDate ? dateOnly(req.query.fromDate) : new Date(to);
+    if ((to - from) / 86400_000 > 92 || to < from) return res.status(400).json({ error: 'Pick a range of up to about 3 months.' });
+    const employees = await prisma.monitoredEmployee.findMany({ where: empWhere, select: { id: true, displayName: true, upn: true, organisationId: true, group: { select: { name: true } } } });
+    const summaries = employees.length ? await prisma.activitySummary.findMany({
+      where: { employeeId: { in: employees.map((e) => e.id) }, summaryDate: { gte: from, lte: to } },
+      select: { employeeId: true, summaryDate: true, firstSignInAt: true, signInEstimated: true, lastSignOutAt: true, lockedSec: true, activeSec: true, idleSec: true },
+    }) : [];
+    const tzByOrg = new Map();
+    for (const orgId of new Set(employees.map((e) => e.organisationId))) tzByOrg.set(orgId, (await getMonitoringSettings(orgId))?.timezone || 'Europe/London');
+    const orgOf = new Map(employees.map((e) => [e.id, e.organisationId]));
+    const rows = attendanceRows(employees, summaries, (id) => tzByOrg.get(orgOf.get(id)));
+    const multiDay = to > from;
+    await logAccess(req.portalUser, req.query.format === 'csv' ? 'EXPORT_ATTENDANCE' : 'VIEW_ATTENDANCE', { meta: { fromDate: req.query.fromDate, toDate: req.query.toDate, rows: rows.length } });
+    if (req.query.format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', 'attachment; filename="attendance.csv"');
+      return res.send(attendanceCsv(rows, { multiDay }));
+    }
+    res.json({ rows, multiDay });
   }),
 );
 
