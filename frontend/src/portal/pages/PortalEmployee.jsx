@@ -189,6 +189,16 @@ export default function PortalEmployee() {
     return map;
   }, [events, screenshots]);
 
+  // H5: subject access ZIP; the server logs every export.
+  const exportSubjectAccess = async () => {
+    const r = await portalApi.get(`/monitoring/employees/${id}/export`, { responseType: 'blob' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(r.data);
+    a.download = `subject-access-${(name || id).replace(/[^\w.-]+/g, '_')}.zip`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
   return (
     <div className="max-w-4xl">
       <EmployeeDeviceBanner employeeId={id} />
@@ -198,6 +208,11 @@ export default function PortalEmployee() {
           <h1 className="text-xl font-bold text-gray-800">{name}</h1>
           {employee?.organisation?.id && (
             <div className="mt-1"><SnoozeControl employeeId={id} orgQuery={`?organisationId=${employee.organisation.id}`} canEdit={canSnooze} /></div>
+          )}
+          {['ORG_ADMIN', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user?.role) && (
+            <button onClick={exportSubjectAccess} className="mt-1 text-xs text-teal-700 hover:underline" title="Everything held about this person, as a ZIP (UK GDPR subject access). The export is logged.">
+              Export all data (subject access)
+            </button>
           )}
         </div>
         <div className="flex items-center gap-2 text-sm flex-wrap">

@@ -9,6 +9,7 @@ import { sanitizeHeartbeat, reportedState, changeKey, policyVersion } from '../l
 import { hashEnrollmentKey } from '../lib/enrollment.js';
 import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStorageHealth } from '../lib/screenshots.js';
 import { effectiveScreenshotsEnabled, getMonitoringSettings } from '../lib/monitoring-rollup.js';
+import { titlesEnabled } from '../lib/privacy.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
@@ -220,12 +221,22 @@ router.get('/agent-download', rlDownload, (req, res) => {
 // the global default. The agent applies this on its next /config poll.
 const splitList = (v) => String(v || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 200);
 
+async function titlesKeptFor(device, emp) {
+  if (!AGENT_POLICY.collectWindowTitles) return false;
+  if (!device?.organisationId) return true;
+  const [setting, team] = await Promise.all([
+    prisma.monitoringSetting.findUnique({ where: { organisationId: device.organisationId }, select: { collectWindowTitles: true } }),
+    emp?.groupId ? prisma.group.findUnique({ where: { id: emp.groupId }, select: { collectWindowTitles: true } }) : null,
+  ]);
+  return titlesEnabled({ setting, team });
+}
+
 async function policyForDevice(device) {
   const policy = { ...AGENT_POLICY, collectScreenshots: false, screenshotIntervalSec: 300, workTrackerEnabled: false };
   if (device?.organisationId) {
     const setting = await prisma.monitoringSetting.findUnique({
       where: { organisationId: device.organisationId },
-      select: { idleThresholdSec: true, screenshotsEnabled: true, screenshotIntervalSec: true, workTrackerEnabled: true, screenshotExcludedApps: true, screenshotExcludedKeywords: true },
+      select: { idleThresholdSec: true, screenshotsEnabled: true, screenshotIntervalSec: true, workTrackerEnabled: true, screenshotExcludedApps: true, screenshotExcludedKeywords: true, collectWindowTitles: true, showTrayIcon: true },
     });
     if (setting?.idleThresholdSec != null) policy.idleThresholdSec = setting.idleThresholdSec;
     // A device is "whose" team is its owner's, else its most recently active
@@ -239,8 +250,11 @@ async function policyForDevice(device) {
       select: { groupId: true },
     });
     const team = person?.groupId
-      ? await prisma.group.findUnique({ where: { id: person.groupId }, select: { screenshotsEnabled: true } })
+      ? await prisma.group.findUnique({ where: { id: person.groupId }, select: { screenshotsEnabled: true, collectWindowTitles: true } })
       : null;
+    // H5: window titles per company / team; tray icon per company.
+    policy.collectWindowTitles = titlesEnabled({ globalOn: AGENT_POLICY.collectWindowTitles, setting, team });
+    policy.showTrayIcon = setting?.showTrayIcon !== false;
     // Screenshots require the company/team opting in AND R2 actually configured
     // on this deployment — never tell an agent to capture into a void.
     policy.collectScreenshots = effectiveScreenshotsEnabled(setting, team) && await screenshotsAvailableFor(device.organisationId);
@@ -466,6 +480,9 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
   if (activity.rejected.length) {
     console.warn(`[ingest] device ${device.id}: rejected ${activity.rejected.length} of ${events.length} event(s): ${[...new Set(activity.rejected.map((r) => r.reason))].slice(0, 3).join('; ')}`);
   }
+  // H5: drop titles server-side when this person's company or team turned
+  // them off, whatever an older or not-yet-refreshed agent sends.
+  const keepTitles = await titlesKeptFor(device, emp);
   const activityRows = activity.valid.map((e) => {
     const matched = appByProc.get(e.processName.toUpperCase());
     return {
@@ -473,7 +490,7 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
       employeeId: emp.id,
       appId: matched?.id ?? null,
       processName: e.processName,
-      windowTitle: AGENT_POLICY.collectWindowTitles ? e.windowTitle : null,
+      windowTitle: keepTitles ? e.windowTitle : null,
       startTime: e.startTime,
       endTime: e.endTime,
       durationSec: e.durationSec,

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
+import { buildSubjectAccessExport } from '../lib/subject-access.js';
 import prisma from '../prisma.js';
 import { markOrgDirtyOnSuccess } from '../lib/rollup-queue.js';
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA } from '../lib/employee-status.js';
@@ -687,6 +688,28 @@ router.get(
   }),
 );
 
+// GET /employees/:id/export (H5): subject access. A ZIP of everything held
+// about one person. Company admins and provider admin/support only; every
+// export is written to the access log.
+router.get(
+  '/employees/:id/export',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    if (req.portalUser.role === 'PROVIDER_VIEWER') return res.status(403).json({ error: 'Insufficient permissions' });
+    const inScope = await prisma.monitoredEmployee.findFirst({
+      where: { id: req.params.id, ...scopeFor(req.portalUser) },
+      select: { id: true, organisationId: true },
+    });
+    if (!inScope) return res.status(404).json({ error: 'Employee not found in your scope' });
+    const result = await buildSubjectAccessExport(prisma, inScope.id);
+    await logAccess(req.portalUser, 'EXPORT_SUBJECT_ACCESS', { organisationId: inScope.organisationId, targetEmployeeId: inScope.id, meta: result.counts });
+    const day = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="subject-access-${inScope.id.slice(0, 8)}-${day}.zip"`);
+    res.send(result.zip);
+  }),
+);
+
 router.get(
   '/timeline',
   asyncHandler(async (req, res) => {
@@ -1155,6 +1178,7 @@ router.put(
       dailyDigest, weeklyDigest, digestRecipients,
       screenshotsEnabled, screenshotIntervalSec, workTrackerEnabled,
       screenshotExcludedApps, screenshotExcludedKeywords,
+      collectWindowTitles, showTrayIcon,
     } = req.body || {};
     const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/;
     const data = {};
@@ -1167,6 +1191,8 @@ router.put(
     if (workTrackerEnabled !== undefined) data.workTrackerEnabled = !!workTrackerEnabled;
     // H6: screenshot exclusions (comma or line separated).
     if (screenshotExcludedApps !== undefined) data.screenshotExcludedApps = String(screenshotExcludedApps || '').slice(0, 4000) || null;
+    if (collectWindowTitles !== undefined) data.collectWindowTitles = !!collectWindowTitles; // H5
+    if (showTrayIcon !== undefined) data.showTrayIcon = !!showTrayIcon; // H5
     if (screenshotExcludedKeywords !== undefined) data.screenshotExcludedKeywords = String(screenshotExcludedKeywords || '').slice(0, 4000) || null;
     if (screenshotIntervalSec !== undefined) {
       const n = Number(screenshotIntervalSec);
@@ -1234,7 +1260,7 @@ router.put(
     const group = await prisma.group.findFirst({ where: { id: req.params.groupId, organisationId: orgId } });
     if (!group) return res.status(404).json({ error: 'Team not found' });
 
-    const { useCompanyHours, officeStart, officeEnd, workingDays, screenshotsEnabled } = req.body || {};
+    const { useCompanyHours, officeStart, officeEnd, workingDays, screenshotsEnabled, collectWindowTitles } = req.body || {};
     const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/;
     const data = {};
 
@@ -1256,6 +1282,8 @@ router.put(
       }
       data.screenshotsEnabled = screenshotsEnabled === null ? null : !!screenshotsEnabled;
     }
+    // H5: window titles for this team; null follows the company.
+    if (collectWindowTitles !== undefined) data.collectWindowTitles = collectWindowTitles === null ? null : !!collectWindowTitles;
 
     if (Object.keys(data).length === 0) return res.status(400).json({ error: 'Nothing to update' });
     res.json(await prisma.group.update({ where: { id: group.id }, data }));
