@@ -51,7 +51,12 @@ internal sealed class Heartbeat
         _lastSent = DateTime.UtcNow;
         try
         {
-            var body = JsonSerializer.Serialize(_agent.HealthSnapshot());
+            var node = JsonSerializer.SerializeToNode(_agent.HealthSnapshot())!.AsObject();
+            // F5: tell the server about an update that rolled back or was refused.
+            var (rolledBack, refused) = Updater.Pending(_cfg);
+            if (rolledBack is not null) node["updateRolledBack"] = rolledBack;
+            if (refused is not null) node["updateRefused"] = JsonSerializer.SerializeToNode(refused);
+            var body = node.ToJsonString();
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/heartbeat") { Content = Program.Json(body) };
             req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
             using var res = await AgentHttp.SendAsync(req);
@@ -69,7 +74,13 @@ internal sealed class Heartbeat
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
             var status = root.TryGetProperty("status", out var s) ? s.GetString() : null;
-            if (status == "ACTIVE") _auth.MarkAccepted(); // re-enabled: resume now, not at the next 15 min probe
+            if (status == "ACTIVE")
+            {
+                _auth.MarkAccepted(); // re-enabled: resume now, not at the next 15 min probe
+                Updater.HeartbeatAccepted(_cfg); // F5: confirms a fresh update, clears reports
+                if (root.TryGetProperty("updateAvailable", out var ua) && ua.ValueKind == JsonValueKind.Object)
+                    Updater.Offer(_cfg, _state, ua, Program.RequestExit);
+            }
             else if (status == "DISABLED") _auth.Handle(HttpStatusCode.Forbidden, "{\"code\":\"device_disabled\"}", "heartbeat");
             if (root.TryGetProperty("refreshPolicy", out var rp) && rp.ValueKind == JsonValueKind.True)
             {

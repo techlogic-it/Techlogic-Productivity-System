@@ -376,3 +376,37 @@ public class RetryAfterTests
         Assert.Equal(TimeSpan.FromSeconds(66), AgentHttp.RetryDelay(null, Now, 1));
     }
 }
+
+public class UpdaterTests
+{
+    [Fact]
+    public void Install_rules()
+    {
+        Assert.True(Updater.ShouldInstall("0.9.1", "win-0.9.0", "update", null));
+        Assert.False(Updater.ShouldInstall("0.9.0", "win-0.9.0", "update", null));
+        Assert.False(Updater.ShouldInstall("0.8.9", "win-0.9.0", "update", null));
+        Assert.True(Updater.ShouldInstall("0.8.9", "win-0.9.0", "rollback", null)); // server-directed downgrade
+        var rolled = new Updater.UpdateRecord { From = "0.9.0", To = "0.9.1", Status = "rolled_back" };
+        Assert.False(Updater.ShouldInstall("0.9.1", "win-0.9.0", "update", rolled)); // never retry a failed version
+        Assert.True(Updater.ShouldInstall("0.9.2", "win-0.9.0", "update", rolled));
+        Assert.True(Updater.IsNewer("0.10.0", "win-0.9.9"));
+    }
+
+    [Fact]
+    public void Tampered_or_unsigned_download_is_refused()
+    {
+        var f = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(f, new byte[] { 1, 2, 3 });
+            Assert.Contains("SHA-256 mismatch", Updater.Verify(f, new string('0', 64)));
+            var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(new byte[] { 1, 2, 3 }));
+            Assert.Contains("Authenticode", Updater.Verify(f, sha)); // right hash, but not signed
+        }
+        finally { File.Delete(f); }
+    }
+
+    [Fact]
+    public void Guard_flags_are_not_passed_on() =>
+        Assert.Equal(new[] { "--config", "c.json" }, Updater.CleanArgs(new[] { "--config", "c.json", "--update-guard", "--after-update" }).ToArray());
+}

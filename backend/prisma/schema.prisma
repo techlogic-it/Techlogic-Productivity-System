@@ -277,6 +277,41 @@ model DeviceHealth {
   @@index([healthState])
 }
 
+// F5: a published agent build. Offered on heartbeats to devices in its ring
+// (channel) and rollout bucket. F9: rollout above 10% needs a test pass.
+model AgentRelease {
+  id                  String    @id @default(uuid())
+  version             String    @unique // "1.2.3", no "win-" prefix
+  url                 String // https download of the signed exe
+  sha256              String // lower-case hex of the exe
+  channel             String    @default("canary") // canary | internal | stable
+  rolloutPercent      Int       @default(0) // stable channel: share of other devices
+  status              String    @default("ACTIVE") // ACTIVE | PAUSED | ROLLED_BACK
+  pausedReason        String?
+  minVersion          String? // older agents need a reinstall instead
+  notes               String?
+  testPassUrl         String? // F9: link to the completed test matrix results
+  testPassCompletedAt DateTime?
+  testPassBy          String?
+  createdBy           String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+// F5: an agent told us an update failed: ROLLED_BACK (no heartbeat on the new
+// version within 10 min) or REFUSED (hash or signature check failed).
+model AgentUpdateReport {
+  id             String   @id @default(uuid())
+  deviceId       String
+  organisationId String?
+  version        String
+  result         String // ROLLED_BACK | REFUSED
+  detail         String?
+  at             DateTime @default(now())
+
+  @@index([version, result, at])
+}
+
 // I4: a diagnostics bundle requested from the portal and uploaded by the
 // agent on its next heartbeat. Kept 14 days. Holds logs, the diagnose report
 // and redacted state only (no activity data, titles, screenshots or secrets).
@@ -499,6 +534,9 @@ model MonitoredDevice {
   // Copied from the EnrollmentKey at enrol time; auto-groups captured employees.
   defaultGroupId String?
   customerId     String?
+  // F5: update ring. 'canary' (D8 test PCs) and 'internal' (Techlogic PCs)
+  // get releases before the percentage rollout; null = normal device.
+  updateRing     String?
   deviceName     String
   entraDeviceId  String?           @unique
   azureTenantId  String?

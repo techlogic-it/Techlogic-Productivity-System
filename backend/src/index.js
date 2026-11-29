@@ -12,6 +12,7 @@ import orgsRouter from './routes/orgs.js';
 import portalMonitoringRouter from './routes/portal-monitoring.js';
 import portalWorkRouter from './routes/portal-work.js';
 import portalNotificationsRouter from './routes/portal-notifications.js';
+import { ciRouter as releasesCiRouter, portalRouter as releasesPortalRouter } from './routes/releases.js';
 import webhooksRouter from './routes/webhooks.js';
 import { runMonitoringRollup, runMonitoringRetention } from './lib/monitoring-rollup.js';
 import { runDigests } from './lib/digests.js';
@@ -65,6 +66,8 @@ app.use('/api/monitoring', workSessionsRouter);
 app.use('/api/portal/auth', portalAuthRouter);
 app.use('/api/portal/orgs', orgsRouter);
 app.use('/api/portal/notifications', portalNotificationsRouter); // E4
+app.use('/api/agent-releases', releasesCiRouter); // F5: CI registers builds
+app.use('/api/portal/releases', releasesPortalRouter); // F5: provider admin
 app.use('/api/webhooks', webhooksRouter); // E8: Brevo delivery events
 app.use('/api/portal/monitoring', portalMonitoringRouter);
 app.use('/api/portal/monitoring', portalWorkRouter);
