@@ -67,13 +67,16 @@ internal static class Program
             var policy = new PolicyHolder(initial);
             AgentLog.Info(LogCode.Policy, $"starting with {(state.LastPolicy is null ? "default" : "last known")} policy: {initial.Describe()}");
 
-            var agent = new Agent(cfg, state, id, policy);
+            var auth = new DeviceAuth(cfg, state);
+            if (auth.Mode == DeviceMode.Retired)
+                AgentLog.Warn(LogCode.DeviceRetired, "this device was retired by the server; staying idle until reinstalled");
+            var agent = new Agent(cfg, state, id, policy, auth);
 
             if (cfg.Once)
-                return RunOnce(cfg, state, id, policy, agent);
+                return RunOnce(cfg, state, id, policy, auth, agent);
 
             using var cts = new CancellationTokenSource();
-            var bootstrap = Task.Run(() => Bootstrap(cfg, state, id, policy, cts.Token));
+            var bootstrap = Task.Run(() => ManageConnection(cfg, state, id, policy, auth, cts.Token));
             var backgroundLoop = Task.Run(() => SuperviseBackgroundLoop(agent, policy, cts.Token));
 
             Application.SetHighDpiMode(HighDpiMode.SystemAware);
@@ -104,7 +107,7 @@ internal static class Program
 
     // --once (diagnostics): enrol and fetch policy a single time, take two
     // samples, upload, exit. Failures are reported, not retried.
-    private static int RunOnce(Config cfg, AgentState state, Identity id, PolicyHolder policy, Agent agent)
+    private static int RunOnce(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth, Agent agent)
     {
         try { EnsureEnrolled(cfg, state, id).GetAwaiter().GetResult(); }
         catch (Exception ex)
@@ -112,7 +115,7 @@ internal static class Program
             AgentLog.Error(LogCode.Fatal, "--once: enrolment failed", ex);
             return 1;
         }
-        var fetched = FetchPolicy(cfg, state).GetAwaiter().GetResult();
+        var fetched = FetchPolicy(cfg, state, auth).GetAwaiter().GetResult();
         if (fetched is not null) policy.Set(fetched);
         agent.SampleOnce();
         Thread.Sleep(2000);
@@ -122,30 +125,73 @@ internal static class Program
         return 0;
     }
 
-    // Enrols (if needed) and fetches the policy, retrying with backoff until
-    // both succeed. Never throws except on cancellation.
-    private static async Task Bootstrap(Config cfg, AgentState state, Identity id, PolicyHolder policy, CancellationToken token)
+    // Owns the device's relationship with the server for the life of the
+    // process (A1, A2). Enrols if needed and fetches the policy, retrying with
+    // backoff; then sleeps until DeviceAuth reports a problem:
+    //   token rejected  -> re-enrol (at most once per 15 min) and fetch policy again
+    //   device disabled -> probe /config every 15 min until it is accepted again
+    //   device retired  -> stay idle
+    // Never throws except on cancellation.
+    private static async Task ManageConnection(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth, CancellationToken token)
     {
-        for (var attempt = 0; !token.IsCancellationRequested; attempt++)
+        var attempt = 0;
+        var policyLoaded = false;
+        while (!token.IsCancellationRequested)
         {
-            try
+            TimeSpan wait;
+            if (auth.Mode == DeviceMode.Retired)
             {
-                await EnsureEnrolled(cfg, state, id);
-                var fetched = await FetchPolicy(cfg, state);
-                if (fetched is not null)
+                wait = TimeSpan.FromHours(1);
+            }
+            else if (string.IsNullOrEmpty(state.AgentToken) && auth.ReEnrolWait() is { } rw && rw > TimeSpan.Zero)
+            {
+                AgentLog.Info(LogCode.Enroll, $"re-enrol rate limit: next attempt in {rw.TotalMinutes:0.0} min");
+                wait = rw;
+            }
+            else
+            {
+                var ok = false;
+                try
                 {
-                    policy.Set(fetched);
-                    state.LastPolicy = fetched;
-                    TrySaveState(cfg, state);
-                    AgentLog.Info(LogCode.Policy, $"policy applied{(attempt > 0 ? $" after {attempt + 1} attempts" : "")}: {fetched.Describe()}");
-                    return;
+                    var needsEnrol = string.IsNullOrEmpty(state.AgentToken);
+                    await EnsureEnrolled(cfg, state, id);
+                    if (needsEnrol) policyLoaded = false; // new token: always re-read policy
+                    if (!policyLoaded || auth.Mode == DeviceMode.Disabled)
+                    {
+                        var fetched = await FetchPolicy(cfg, state, auth);
+                        if (fetched is not null)
+                        {
+                            policy.Set(fetched);
+                            state.LastPolicy = fetched;
+                            TrySaveState(cfg, state);
+                            if (!policyLoaded)
+                                AgentLog.Info(LogCode.Policy, $"policy applied{(attempt > 0 ? $" after {attempt + 1} attempts" : "")}: {fetched.Describe()}");
+                            policyLoaded = true;
+                        }
+                    }
+                    ok = policyLoaded && !string.IsNullOrEmpty(state.AgentToken);
+                }
+                catch (Exception) { /* EnsureEnrolled / FetchPolicy have already logged the cause */ }
+
+                if (ok)
+                {
+                    attempt = 0;
+                    // Healthy: sleep until DeviceAuth wakes us (or re-check hourly).
+                    // Disabled: probe again in 15 min.
+                    wait = auth.Mode == DeviceMode.Disabled ? DeviceAuth.DisabledProbeInterval : TimeSpan.FromHours(1);
+                }
+                else if (auth.Mode == DeviceMode.Disabled)
+                {
+                    wait = DeviceAuth.DisabledProbeInterval;
+                }
+                else
+                {
+                    wait = Backoff.Delay(attempt);
+                    AgentLog.Info(LogCode.Startup, $"enrolment/policy not complete, retry {attempt + 1} in {wait.TotalSeconds:0}s");
+                    attempt++;
                 }
             }
-            catch (Exception) { /* EnsureEnrolled has already logged the cause */ }
-
-            var delay = Backoff.Delay(attempt);
-            AgentLog.Info(LogCode.Startup, $"enrolment/policy not complete, retry {attempt + 1} in {delay.TotalSeconds:0}s");
-            await Task.Delay(delay, token);
+            await auth.WaitAsync(wait, token);
         }
     }
 
@@ -184,6 +230,13 @@ internal static class Program
                 var p = policy.Current; // re-read every cycle so a policy that arrives later takes effect
                 try { await Task.Delay(Math.Max(1, p.SampleIntervalSec) * 1000, token); }
                 catch (TaskCanceledException) { break; }
+
+                // Disabled or retired (A2): capture nothing until re-enabled.
+                if (agent.Mode != DeviceMode.Active)
+                {
+                    agent.DiscardCurrent();
+                    continue;
+                }
 
                 // Each step is isolated: a failed upload must not stop sampling,
                 // and a failed sample must not stop the next one.
@@ -256,7 +309,12 @@ internal static class Program
         }
         if (keyChanged) AgentLog.Info(LogCode.Enroll, "enrolment key changed, re-enrolling this device into the new company");
 
-        AgentLog.Info(LogCode.Enroll, $"enrolling device \"{id.DeviceName}\"");
+        AgentLog.Info(LogCode.Enroll, state.DeviceId is null ? $"enrolling device \"{id.DeviceName}\"" : $"re-enrolling device \"{id.DeviceName}\" (previous device {state.DeviceId})");
+        if (state.DeviceId is not null)
+        {
+            state.LastReEnrolAt = DateTime.UtcNow; // persisted, so restarts cannot bypass the 15 min limit
+            TrySaveState(cfg, state);
+        }
         var body = JsonSerializer.Serialize(new
         {
             enrollmentKey = cfg.EnrollmentKey,
@@ -290,7 +348,7 @@ internal static class Program
 
     // Returns null when the policy could not be fetched, so the caller keeps
     // what it has and retries.
-    private static async Task<Policy?> FetchPolicy(Config cfg, AgentState state)
+    private static async Task<Policy?> FetchPolicy(Config cfg, AgentState state, DeviceAuth auth)
     {
         var policy = Policy.Default();
         try
@@ -298,12 +356,15 @@ internal static class Program
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{cfg.ServerUrl}/api/monitoring/config");
             req.Headers.Add("Authorization", $"Bearer {state.AgentToken}");
             using var res = await Http.SendAsync(req);
+            var text = await res.Content.ReadAsStringAsync();
+            if (auth.Handle(res.StatusCode, text, "policy")) return null;
             if (!res.IsSuccessStatusCode)
             {
                 AgentLog.Warn(LogCode.PolicyFetchFailed, $"policy fetch returned HTTP {(int)res.StatusCode}");
                 return null;
             }
-            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            auth.MarkAccepted();
+            using var doc = JsonDocument.Parse(text);
             var p = doc.RootElement.GetProperty("policy");
             if (p.TryGetProperty("sampleIntervalSec", out var s)) policy.SampleIntervalSec = s.GetInt32();
             if (p.TryGetProperty("idleThresholdSec", out var it)) policy.IdleThresholdSec = it.GetInt32();
@@ -443,15 +504,20 @@ internal sealed class Agent
     private readonly AgentState _state;
     private readonly Identity _id;
     private readonly PolicyHolder _policy;
+    private readonly DeviceAuth _auth;
     private readonly List<Event> _buffer = new();
     private Segment? _current;
     private int _uploadFailures;
     private int _spoolErrors;
 
-    public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy)
-    { _cfg = cfg; _state = state; _id = id; _policy = policy; }
+    public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth)
+    { _cfg = cfg; _state = state; _id = id; _policy = policy; _auth = auth; }
 
     public bool HasToken => !string.IsNullOrEmpty(_state.AgentToken);
+    public DeviceMode Mode => _auth.Mode;
+
+    // Drops the open interval without recording it (used while disabled/retired).
+    public void DiscardCurrent() => _current = null;
 
     public void SampleOnce()
     {
@@ -489,11 +555,12 @@ internal sealed class Agent
 
     public async Task Flush()
     {
+        if (Mode == DeviceMode.Retired) { _current = null; _buffer.Clear(); return; }
         CloseSegment(DateTime.UtcNow);
-        if (!HasToken)
+        if (!HasToken || Mode == DeviceMode.Disabled)
         {
-            // Not enrolled yet (A1): keep everything on disk until the background
-            // enrolment succeeds, then the next flush uploads the backlog.
+            // Not enrolled yet (A1), re-enrolling or disabled (A2): keep everything
+            // on disk until the device is accepted again, then upload the backlog.
             if (_buffer.Count > 0 && TrySpoolBuffer())
                 AgentLog.Debug(LogCode.Offline, "not enrolled yet, events spooled");
             return;
@@ -521,10 +588,12 @@ internal sealed class Agent
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/ingest") { Content = Program.Json(body) };
             req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
             using var res = await new HttpClient().SendAsync(req);
-            if (res.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            if (_auth.Handle(res.StatusCode, await res.Content.ReadAsStringAsync(), "ingest"))
             {
-                AgentLog.Error(LogCode.TokenRejected, $"token rejected (HTTP {(int)res.StatusCode}), re-enrol required. Exiting.");
-                Environment.Exit(1);
+                // Refused (A2): keep the events for after re-enrol/re-enable,
+                // unless the device was retired (then they are discarded).
+                if (Mode == DeviceMode.Retired) _buffer.Clear(); else TrySpoolBuffer();
+                return;
             }
             if (!res.IsSuccessStatusCode)
             {
@@ -533,6 +602,7 @@ internal sealed class Agent
                 throw new Exception($"ingest failed: {(int)res.StatusCode} {err}");
             }
 
+            _auth.MarkAccepted();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : batch.Count;
             if (spoolRead)
@@ -622,8 +692,10 @@ internal sealed class Agent
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/screenshot") { Content = Program.Json(body) };
             req.Headers.Add("Authorization", $"Bearer {_state.AgentToken}");
             using var res = await new HttpClient().SendAsync(req);
+            var text = await res.Content.ReadAsStringAsync();
+            if (_auth.Handle(res.StatusCode, text, "screenshot")) return;
             if (!res.IsSuccessStatusCode)
-                AgentLog.Warn(LogCode.ScreenshotUploadFailed, $"screenshot upload returned HTTP {(int)res.StatusCode}: {AgentLog.Truncate(await res.Content.ReadAsStringAsync())}");
+                AgentLog.Warn(LogCode.ScreenshotUploadFailed, $"screenshot upload returned HTTP {(int)res.StatusCode}: {AgentLog.Truncate(text)}");
         }
         catch (Exception ex)
         {
