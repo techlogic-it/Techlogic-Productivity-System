@@ -15,6 +15,7 @@ import { isSnoozed as snoozeCheck } from './snooze.js';
 import { coverageOverview } from './coverage.js';
 import { parseRoles, defaultRoles, pickUserRecipients, CRITICAL_TYPES, unsubscribeUrl } from './notification-prefs.js';
 import { checkNoSignIn } from './attendance-alerts.js';
+import { wantsChat, postAlertToChat } from './chat-webhooks.js';
 
 export const DEFAULT_RULES = Object.freeze({
   AGENT_SILENT: { recipients: ['admins', 'support'], timing: 'immediate', renotifyHours: 4 },
@@ -153,6 +154,13 @@ export async function notifyAlert(alert, { type = alert.type, now = new Date(), 
   const r = rule || (await rulesFor(alert.organisationId))[alert.type];
   const users = await alertUserRecipients(alert, r);
   const recipients = resolveRecipients(r, { admins: users.map((u) => u.email), accountOwner: await accountOwnerEmail(alert.organisationId) });
+  // E10: chosen alert types also go to the Techlogic Teams/Slack channel,
+  // even when no email address is configured.
+  if (type !== 'DEVICE_RECOVERED' && wantsChat(alert.type)) {
+    const c = await alertContext(alert);
+    const base = String(process.env.PORTAL_URL || process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+    await postAlertToChat(alert, renderAlert(type, { ...c, now }), { company: alert.organisationId ? c.company?.name : null, url: base ? `${base}/portal/alerts` : null });
+  }
   if (!recipients.length) return { sent: false, reason: 'no recipients' };
   const ctx = await alertContext(alert);
   const n = type === 'DEVICE_RECOVERED' ? 'recovered' : alert.notifyCount + 1;
