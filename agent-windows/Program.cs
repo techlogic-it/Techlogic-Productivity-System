@@ -1491,14 +1491,56 @@ internal static class Capture
             GetWindowText(hwnd, sb, sb.Capacity);
             var title = sb.Length > 0 ? sb.ToString() : null;
 
-            GetWindowThreadProcessId(hwnd, out var pid);
-            var proc = "unknown";
-            try { proc = Process.GetProcessById((int)pid).ProcessName.ToUpperInvariant() + ".EXE"; }
-            catch { /* process may have exited */ }
-            return (proc, title);
+            return (ProcessForWindow(hwnd), title);
         }
         catch { return ("unknown", null); }
     }
+
+    // B5: the real app behind a window. Store (UWP) apps are drawn inside
+    // ApplicationFrameHost.exe; the app's own CoreWindow is a child owned by
+    // the real process (CalculatorApp.exe, Photos.exe), so use that.
+    internal static string ProcessForWindow(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out var pid);
+        var name = ProcessName(pid);
+        if (name == "APPLICATIONFRAMEHOST.EXE")
+        {
+            uint hosted = 0;
+            EnumChildWindows(hwnd, (child, _) =>
+            {
+                GetWindowThreadProcessId(child, out var cpid);
+                if (cpid != 0 && cpid != pid) { hosted = cpid; return false; }
+                return true;
+            }, IntPtr.Zero);
+            if (hosted != 0) name = ProcessName(hosted);
+        }
+        return name;
+    }
+
+    // Process name as NAME.EXE; falls back to QueryFullProcessImageName when
+    // Process.GetProcessById cannot open the process (protected or elevated).
+    private static string ProcessName(uint pid)
+    {
+        if (pid == 0) return "unknown";
+        try { return Process.GetProcessById((int)pid).ProcessName.ToUpperInvariant() + ".EXE"; }
+        catch { /* fall back below */ }
+        var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return "unknown";
+        try
+        {
+            var sb = new StringBuilder(1024);
+            var size = sb.Capacity;
+            return QueryFullProcessImageName(h, 0, sb, ref size) ? Path.GetFileName(sb.ToString()).ToUpperInvariant() : "unknown";
+        }
+        finally { CloseHandle(h); }
+    }
+
+    private delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr lParam);
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
 
 #if DEBUG
     // Debug builds only. AGENT_TEST_FOREGROUND="CHROME.EXE|0=Work - Chrome;12=YouTube - Chrome"
