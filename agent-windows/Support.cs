@@ -169,16 +169,18 @@ internal static class Spool
 {
     private static readonly object Gate = new();
 
-    public static void Append(string path, IEnumerable<Event> events)
+    public static void Append<T>(string path, IEnumerable<T> events)
     {
         var lines = events.Select(e => JsonSerializer.Serialize(e)).ToArray();
         if (lines.Length == 0) return;
         lock (Gate) File.AppendAllLines(path, lines);
     }
 
-    public static List<Event> ReadAll(string path)
+    public static List<Event> ReadAll(string path) => ReadAll<Event>(path);
+
+    public static List<T> ReadAll<T>(string path) where T : class
     {
-        var list = new List<Event>();
+        var list = new List<T>();
         string[] lines;
         lock (Gate)
         {
@@ -189,7 +191,7 @@ internal static class Spool
         foreach (var line in lines)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            if (TryParse(line) is { } e) list.Add(e); else corrupt++;
+            if (TryParse<T>(line) is { } e) list.Add(e); else corrupt++;
         }
         if (corrupt > 0) AgentLog.Warn(LogCode.SpoolCorrupt, $"skipped {corrupt} corrupt line(s) in the offline spool");
         return list;
@@ -197,7 +199,9 @@ internal static class Spool
 
     // Removes the first `count` valid events (and any corrupt lines among
     // them), keeping everything after, including lines appended since ReadAll.
-    public static void RemoveFirst(string path, int count)
+    public static void RemoveFirst(string path, int count) => RemoveFirst<Event>(path, count);
+
+    public static void RemoveFirst<T>(string path, int count) where T : class
     {
         lock (Gate)
         {
@@ -208,7 +212,7 @@ internal static class Spool
             for (; i < lines.Length && removed < count; i++)
             {
                 if (string.IsNullOrWhiteSpace(lines[i])) continue;
-                if (TryParse(lines[i]) is not null) removed++;
+                if (TryParse<T>(lines[i]) is not null) removed++;
             }
             var rest = lines.Skip(i).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
             if (rest.Length == 0) File.Delete(path);
@@ -218,9 +222,9 @@ internal static class Spool
 
     public static void Clear(string path) { lock (Gate) { if (File.Exists(path)) File.Delete(path); } }
 
-    private static Event? TryParse(string line)
+    private static T? TryParse<T>(string line) where T : class
     {
-        try { return JsonSerializer.Deserialize<Event>(line); }
+        try { return JsonSerializer.Deserialize<T>(line); }
         catch { return null; }
     }
 }
