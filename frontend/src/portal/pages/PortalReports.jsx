@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import portalApi from '../portalApi';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
 import { fmtDateInput, fmtDur, pctColour } from '../portalUtils';
+import { HATCH } from '../components/DayStrip';
 
 const fmtDay = (s) => new Date(`${s}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
@@ -140,8 +141,8 @@ export default function PortalReports() {
         {tab === 'late'
           ? "“Late” = the first activity of a working day starts after the company's office-start time. Non-working days and days with no activity are ignored."
           : tab === 'notSeen'
-          ? 'Working days in range with nothing logged at all — not even idle time. Could mean the person was off, or the agent on their PC has stopped reporting (blocked by antivirus, uninstalled, or the PC has been off). Check "Last seen" to tell the two apart.'
-          : 'Active, productive and idle time totalled over the selected range, ranked by most productive time first. Click anyone to open their own page for the day-by-day detail.'}
+          ? 'Working days in range with nothing logged at all. "No data: agent not reporting" means the monitoring on their PC has stopped, so we cannot tell whether they worked (check the Devices page). "No sign-in recorded" means the PC was reporting normally but was not used (day off or working elsewhere).'
+          : 'Active, productive and idle time totalled over the selected range, ranked by most productive time first. Coverage is the share of office time the agent was reporting; time with no data is left out of productivity. Click anyone to open their own page for the day-by-day detail.'}
       </p>
 
       {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">{error}</div>}
@@ -224,6 +225,7 @@ export default function PortalReports() {
                   <th className="text-right font-medium px-3 py-2">Missing days</th>
                   <th className="text-right font-medium px-3 py-2">Working days</th>
                   <th className="text-left font-medium px-3 py-2">Last seen</th>
+                  <th className="text-left font-medium px-3 py-2">Why</th>
                 </tr>
               </thead>
               <tbody>
@@ -241,10 +243,13 @@ export default function PortalReports() {
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums text-gray-600">{r.workingDays}</td>
                     <td className="px-3 py-2 text-gray-500">{fmtLastSeen(r.lastSeenAt)}</td>
+                    <td className="px-3 py-2">{r.agentNotReporting
+                      ? <span className="inline-block rounded px-2 py-0.5 text-xs font-semibold text-amber-900" style={HATCH}>No data: agent not reporting</span>
+                      : <span className="text-xs text-gray-500">No sign-in recorded</span>}</td>
                   </tr>
                   {open && (
                     <tr className="bg-gray-50/60">
-                      <td colSpan={4} className="px-6 py-3">
+                      <td colSpan={5} className="px-6 py-3">
                         <div className="text-xs text-gray-500 mb-2">Days with nothing logged — click to open that day</div>
                         <div className="flex flex-wrap gap-2">
                           {r.missingDays.map((date) => (
@@ -279,6 +284,7 @@ export default function PortalReports() {
                   <th className="text-right font-medium px-3 py-2">Idle</th>
                   <th className="text-right font-medium px-3 py-2">Overtime</th>
                   <th className="text-right font-medium px-3 py-2">Productivity</th>
+                  <th className="text-right font-medium px-3 py-2" title="Share of office time the agent was reporting. Time with no data is left out of productivity.">Coverage</th>
                 </tr>
               </thead>
               <tbody>
@@ -296,6 +302,9 @@ export default function PortalReports() {
                     </td>
                     <td className="px-3 py-2 text-right">
                       <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${pctColour(r.productivityPct)}`}>{r.productivityPct}%</span>
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums" title={r.noDataSec ? `No data: agent not reporting for ${fmtDur(r.noDataSec)}` : ''}>
+                      {r.coveragePct == null ? <span className="text-gray-300">-</span> : <span className={r.coveragePct < 90 ? 'text-amber-700 font-semibold' : 'text-gray-500'}>{r.coveragePct}%</span>}
                     </td>
                   </tr>
                 ))}

@@ -61,7 +61,9 @@ test('G10 AC: a dirty day 12 days old is summarised on the next rollup run', asy
     activityEvent: { findMany: async ({ where }) => { eventQuery = where; return events; } },
     monitoringSetting: { findMany: async () => [{ organisationId: null, officeStart: '08:00', officeEnd: '18:00', workingDays: '1,2,3,4,5,6,7', timezone: 'UTC' }] },
     group: empty,
-    monitoredEmployee: { findMany: async () => [{ id: 'e1', customerId: null, organisationId: 'o1', groupId: null }] },
+    monitoredEmployee: { findMany: async () => [{ id: 'e1', customerId: null, organisationId: 'o1', groupId: null, primaryDeviceId: 'dev1' }] },
+    // G12: SILENT declared 12:30 (backdated to 12:00), back at 15:00.
+    deviceHealthEvent: { findMany: async ({ where }) => (where.at.gte ? [{ deviceId: 'dev1', at: new Date(day.getTime() + 12.5 * 3600_000), state: 'SILENT' }, { deviceId: 'dev1', at: new Date(day.getTime() + 15 * 3600_000), state: 'HEALTHY' }] : []) },
     monitoredApp: { findMany: async () => [{ processName: 'EXCEL.EXE', displayName: 'Excel', weight: 'PRODUCTIVE', category: 'PRODUCTIVE' }] },
     titleRule: empty, orgAppClassification: empty, orgTitleRule: empty,
     activitySummary: { upsert: async (a) => { upserts.push(a); return a.create; } },
@@ -71,6 +73,7 @@ test('G10 AC: a dirty day 12 days old is summarised on the next rollup run', asy
   });
   assert.equal(upserts[0].create.summaryDate.toISOString(), day.toISOString());
   assert.equal(upserts[0].create.productiveSec, 1800);
+  assert.equal(upserts[0].create.noDataSec, 3 * 3600, 'G12: gap in office hours recorded');
   assert.equal(eventQuery.OR.length, 1);
   assert.equal(queue.length, 0, 'processed day is released from the queue');
 });

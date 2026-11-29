@@ -21,6 +21,7 @@ import { enqueueWindow } from './lib/rollup-queue.js';
 import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
+import { markGapDayDirty } from './lib/data-gaps.js';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -60,6 +61,7 @@ app.listen(PORT, () => {
   console.log(`Techlogic Productivity System API on port ${PORT}`);
   console.log(`[email] provider: ${providerName}`);
   onHealthStateChange(handleHealthChange); // E2: health changes open/resolve alerts
+  onHealthStateChange(markGapDayDirty); // G12: keep the day's no-data time current
   installAlertLifecycle(); // E3: grouping, caps, re-notify, recovery emails, digest
 
   // G7: every job runs once per cycle across instances (advisory lock) and is

@@ -26,6 +26,7 @@ import { DEFAULT_RULES, rulesFor } from '../lib/alerts.js';
 import { acknowledgeAlert } from '../lib/alert-lifecycle.js';
 import { stateMessage, errorMessage } from '../lib/health-messages.js';
 import { isOutdated, CURRENT_AGENT_VERSION } from '../lib/gap-report.js';
+import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, GAP_LABEL } from '../lib/data-gaps.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -134,19 +135,20 @@ router.get(
     });
 
     const perEmployee = new Map();
-    const total = { activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0 };
+    const total = { activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0, noDataSec: 0 };
     for (const s of summaries) {
       total.activeSec += s.activeSec; total.idleSec += s.idleSec;
       total.productiveSec += s.productiveSec; total.neutralSec += s.neutralSec;
       total.nonProductiveSec += s.nonProductiveSec;
       total.overtimeSec += s.overtimeSec || 0; total.overtimeProductiveSec += s.overtimeProductiveSec || 0;
+      total.noDataSec += s.noDataSec || 0;
 
       const key = s.employeeId;
       if (!perEmployee.has(key)) {
         perEmployee.set(key, {
           employeeId: key,
           displayName: s.employee?.displayName || s.employee?.upn || 'Unknown',
-          activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0,
+          activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0, noDataSec: 0,
         });
       }
       const e = perEmployee.get(key);
@@ -154,6 +156,7 @@ router.get(
       e.productiveSec += s.productiveSec; e.neutralSec += s.neutralSec;
       e.nonProductiveSec += s.nonProductiveSec;
       e.overtimeSec += s.overtimeSec || 0; e.overtimeProductiveSec += s.overtimeProductiveSec || 0;
+      e.noDataSec += s.noDataSec || 0;
     }
 
     const withPct = (row) => {
@@ -167,6 +170,9 @@ router.get(
         activeProductivityPct: row.activeSec > 0 ? Math.round((row.productiveSec / row.activeSec) * 100) : 0,
         // Of the overtime worked, how much was productive.
         overtimePct: row.overtimeSec > 0 ? Math.round((row.overtimeProductiveSec / row.overtimeSec) * 100) : 0,
+        // G12: share of office time the agent was reporting. Gaps are never in
+        // the productivity % (they have no tracked time). null = nothing to measure.
+        coveragePct: coveragePct(present, row.noDataSec),
       };
     };
 
@@ -279,7 +285,7 @@ router.get(
     }
     const employees = await prisma.monitoredEmployee.findMany({
       where: empWhere,
-      select: { id: true, displayName: true, upn: true, organisationId: true, groupId: true, createdAt: true },
+      select: { id: true, displayName: true, upn: true, organisationId: true, groupId: true, createdAt: true, primaryDevice: { select: { health: { select: { healthState: true } } } } },
     });
     if (employees.length === 0) return res.json({ rows: [] });
 
@@ -294,6 +300,8 @@ router.get(
     const rows = missing.map((m) => ({
       ...m,
       displayName: empById.get(m.employeeId)?.displayName || empById.get(m.employeeId)?.upn || 'Unnamed',
+      // G12: agent not reporting (a monitoring gap) vs a PC that reported but was not used.
+      agentNotReporting: ['SILENT', 'NEVER_REPORTED', 'NOT_MONITORED', 'STALE'].includes(empById.get(m.employeeId)?.primaryDevice?.health?.healthState),
     })).sort((a, b) => b.missingCount - a.missingCount);
 
     await logAccess(req.portalUser, 'VIEW_NO_ACTIVITY_REPORT', {});
@@ -682,6 +690,38 @@ router.get(
   }),
 );
 
+// G12: GET /timeline/gaps?employeeId=&date=YYYY-MM-DD. Periods of that local
+// day when the person's PC was not reporting (hatched "No data" on the
+// timeline), minus any time covered by uploaded activity.
+router.get(
+  '/timeline/gaps',
+  asyncHandler(async (req, res) => {
+    const { employeeId, date } = req.query;
+    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'employeeId and date (YYYY-MM-DD) are required' });
+    const emp = await prisma.monitoredEmployee.findFirst({
+      where: { id: employeeId, ...scopeFor(req.portalUser) },
+      select: { id: true, organisationId: true, groupId: true, primaryDeviceId: true },
+    });
+    if (!emp) return res.status(404).json({ error: 'Employee not found in your scope' });
+    const cfg = await officeConfigFor(emp.organisationId, emp.groupId);
+    const fromMs = localMidnightUtc(date, cfg.timezone);
+    const next = new Date(`${date}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + 1);
+    const toMs = localMidnightUtc(next.toISOString().slice(0, 10), cfg.timezone);
+    const summary = await prisma.activitySummary.findUnique({ where: { employeeId_summaryDate: { employeeId, summaryDate: new Date(`${date}T00:00:00Z`) } } });
+    const tracked = (summary?.activeSec || 0) + (summary?.idleSec || 0);
+    if (!emp.primaryDeviceId) return res.json({ gaps: [], noDataSec: summary?.noDataSec || 0, coveragePct: coveragePct(tracked, summary?.noDataSec) });
+    const [inside, before, events] = await Promise.all([
+      prisma.deviceHealthEvent.findMany({ where: { deviceId: emp.primaryDeviceId, source: 'monitor', at: { gte: new Date(fromMs), lt: new Date(toMs) } }, select: { at: true, state: true } }),
+      prisma.deviceHealthEvent.findFirst({ where: { deviceId: emp.primaryDeviceId, source: 'monitor', at: { lt: new Date(fromMs) } }, orderBy: { at: 'desc' }, select: { at: true, state: true } }),
+      prisma.activityEvent.findMany({ where: { employeeId, startTime: { gte: new Date(fromMs - 86400_000), lt: new Date(toMs) } }, select: { startTime: true, durationSec: true } }),
+    ]);
+    const covered = events.map((e) => { const s = new Date(e.startTime).getTime(); return { startMs: s, endMs: s + (e.durationSec || 0) * 1000 }; });
+    const gaps = subtractCovered(gapPeriods([...(before ? [before] : []), ...inside], fromMs, toMs), covered)
+      .map((g) => ({ start: new Date(g.startMs), end: new Date(g.endMs), state: g.state, label: GAP_LABEL }));
+    res.json({ gaps, noDataSec: summary?.noDataSec || 0, coveragePct: coveragePct(tracked, summary?.noDataSec) });
+  }),
+);
+
 // GET /screenshots?employeeId=&date=YYYY-MM-DD — that day's captures, as
 // short-lived signed URLs (never a public bucket). Viewing screenshots is
 // logged just like the timeline, since it's the most sensitive read this
@@ -749,7 +789,7 @@ router.get(
     });
 
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Date', 'Employee', 'Active (s)', 'Idle (s)', 'Productive (s)', 'Neutral (s)', 'Non-productive (s)', 'Overtime (s)', 'Productive overtime (s)', 'Productivity %'];
+    const header = ['Date', 'Employee', 'Active (s)', 'Idle (s)', 'Productive (s)', 'Neutral (s)', 'Non-productive (s)', 'Overtime (s)', 'Productive overtime (s)', 'Productivity %', 'No data: agent not reporting (s)', 'Coverage %'];
     const lines = [header.map(esc).join(',')];
     for (const r of rows) {
       const present = (r.activeSec || 0) + (r.idleSec || 0);
@@ -758,6 +798,7 @@ router.get(
         r.summaryDate.toISOString().slice(0, 10),
         r.employee?.displayName || r.employee?.upn || 'Unknown',
         r.activeSec, r.idleSec, r.productiveSec, r.neutralSec, r.nonProductiveSec, r.overtimeSec || 0, r.overtimeProductiveSec || 0, pct,
+        r.noDataSec || 0, coveragePct(present, r.noDataSec) ?? '',
       ].map(esc).join(','));
     }
 
