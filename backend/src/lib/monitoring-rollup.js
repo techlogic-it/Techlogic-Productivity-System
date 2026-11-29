@@ -427,9 +427,9 @@ export function aggregateHeatmapBuckets(rawEvents, timezone, merged) {
   return [...buckets.values()];
 }
 
-// How many trailing days to recompute each run. A rolling window keeps the job
-// cheap and idempotent while still absorbing late uploads from laptops that
-// were offline. Bump if devices are commonly offline longer than this.
+// Trailing days recomputed by MON_ROLLUP_MODE=full only. The default
+// incremental mode has no age limit (G10): a late upload dirties its own day
+// however old it is, up to the raw-event retention below.
 const ROLLUP_WINDOW_DAYS = Number(process.env.MON_ROLLUP_WINDOW_DAYS) || 7;
 
 // Raw-event retention. Daily ActivitySummary rows are kept longer (they're the
@@ -453,18 +453,38 @@ export async function runMonitoringRollup({ mode = process.env.MON_ROLLUP_MODE |
   const dirty = await claimDirty();
   if (!dirty.length) return { mode, dirtyDays: 0, eventsProcessed: 0, summariesUpserted: 0 };
   const keys = new Set(dirty.map((r) => `${r.employeeId}|${dateOnly(r.summaryDate).toISOString()}`));
-  const times = dirty.map((r) => dateOnly(r.summaryDate).getTime());
-  // A local day can start up to 14 h either side of UTC midnight, and a
-  // segment may begin the evening before (G9): load a margin and let
-  // rollupEvents keep only the dirty local days.
-  const from = new Date(Math.min(...times) - 2 * 86400_000);
-  const to = new Date(Math.max(...times) + 2 * 86400_000);
-  const events = await prisma.activityEvent.findMany({
-    where: { employeeId: { in: [...new Set(dirty.map((r) => r.employeeId))] }, startTime: { gte: from, lt: to } },
-  });
+  // G10: a late upload can dirty a day weeks old alongside today. Load each
+  // employee's dirty days as their own small ranges, not one span from the
+  // oldest to the newest day across everyone.
+  const events = await prisma.activityEvent.findMany({ where: { OR: eventWindows(dirty) } });
   const result = await rollupEvents(events, keys);
   await releaseDirty(dirty);
   return { mode, dirtyDays: dirty.length, ...result };
+}
+
+// G10: Prisma where-clauses that load the raw events needed to recompute the
+// dirty (employee, day) rows. A local day can start up to 14 h either side of
+// UTC midnight and a segment may begin the evening before (G9), so each day
+// loads a 2-day margin each side; rollupEvents keeps only the dirty local
+// days. Overlapping ranges for one employee are merged.
+export function eventWindows(dirty, marginDays = 2) {
+  const byEmp = new Map();
+  for (const r of dirty) {
+    const t = dateOnly(r.summaryDate).getTime();
+    if (!byEmp.has(r.employeeId)) byEmp.set(r.employeeId, []);
+    byEmp.get(r.employeeId).push([t - marginDays * 86400_000, t + (marginDays + 1) * 86400_000]);
+  }
+  const out = [];
+  for (const [employeeId, ranges] of byEmp) {
+    ranges.sort((a, b) => a[0] - b[0]);
+    let cur = null;
+    for (const r of ranges) {
+      if (cur && r[0] <= cur[1]) cur[1] = Math.max(cur[1], r[1]);
+      else { if (cur) out.push(cur); cur = [...r, employeeId]; }
+    }
+    if (cur) out.push(cur);
+  }
+  return out.map(([from, to, employeeId]) => ({ employeeId, startTime: { gte: new Date(from), lt: new Date(to) } }));
 }
 
 // Recompute ActivitySummary rows for the employee-days present in `events`.
