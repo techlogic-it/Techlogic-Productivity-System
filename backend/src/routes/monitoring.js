@@ -403,7 +403,8 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
       where: { id: device.id },
       data: { lastSeenAt: new Date(), agentVersion: agentVersion ?? undefined },
     });
-    return res.json({ acceptedEvents: 0, acceptedSessionEvents: 0, notMonitored: true });
+    // A11: tell the agent why, so it can pause and say so in its heartbeat.
+    return res.json({ acceptedEvents: 0, acceptedSessionEvents: 0, notMonitored: true, notMonitoredReason: String(why.reason || DEACTIVATION.SEAT_LIMIT).toLowerCase() });
   }
 
   // Build a processName â†’ app catalogue map for appId tagging.
