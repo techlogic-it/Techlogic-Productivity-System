@@ -163,28 +163,64 @@ internal sealed class Policy
 }
 
 // Offline spool: JSONL, one event per line, idempotent on retry (UUID per event).
+// All access is serialised (A10: the capture loop and the session-end
+// handler run on different threads).
 internal static class Spool
 {
+    private static readonly object Gate = new();
+
     public static void Append(string path, IEnumerable<Event> events)
     {
         var lines = events.Select(e => JsonSerializer.Serialize(e)).ToArray();
-        if (lines.Length > 0) File.AppendAllLines(path, lines);
+        if (lines.Length == 0) return;
+        lock (Gate) File.AppendAllLines(path, lines);
     }
 
     public static List<Event> ReadAll(string path)
     {
         var list = new List<Event>();
-        if (!File.Exists(path)) return list;
+        string[] lines;
+        lock (Gate)
+        {
+            if (!File.Exists(path)) return list;
+            lines = File.ReadAllLines(path);
+        }
         var corrupt = 0;
-        foreach (var line in File.ReadAllLines(path))
+        foreach (var line in lines)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            try { var e = JsonSerializer.Deserialize<Event>(line); if (e is not null) list.Add(e); }
-            catch { corrupt++; /* skip corrupt line */ }
+            if (TryParse(line) is { } e) list.Add(e); else corrupt++;
         }
         if (corrupt > 0) AgentLog.Warn(LogCode.SpoolCorrupt, $"skipped {corrupt} corrupt line(s) in the offline spool");
         return list;
     }
 
-    public static void Clear(string path) { if (File.Exists(path)) File.Delete(path); }
+    // Removes the first `count` valid events (and any corrupt lines among
+    // them), keeping everything after, including lines appended since ReadAll.
+    public static void RemoveFirst(string path, int count)
+    {
+        lock (Gate)
+        {
+            if (!File.Exists(path)) return;
+            var lines = File.ReadAllLines(path);
+            var removed = 0;
+            var i = 0;
+            for (; i < lines.Length && removed < count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i])) continue;
+                if (TryParse(lines[i]) is not null) removed++;
+            }
+            var rest = lines.Skip(i).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+            if (rest.Length == 0) File.Delete(path);
+            else File.WriteAllLines(path, rest);
+        }
+    }
+
+    public static void Clear(string path) { lock (Gate) { if (File.Exists(path)) File.Delete(path); } }
+
+    private static Event? TryParse(string line)
+    {
+        try { return JsonSerializer.Deserialize<Event>(line); }
+        catch { return null; }
+    }
 }

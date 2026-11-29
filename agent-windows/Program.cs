@@ -81,6 +81,21 @@ internal static class Program
             // Sleep/hibernate (B1): the agent closes the open activity at the
             // moment of suspend so the time asleep is never counted.
             Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) => agent.OnPowerModeChanged(e.Mode);
+            // A10: save the last minute of activity at sign-out and shutdown.
+            Microsoft.Win32.SystemEvents.SessionEnding += (_, e) =>
+                agent.SaveForSessionEnd(e.Reason == Microsoft.Win32.SessionEndReasons.Logoff ? "sign-out" : "shutdown");
+#if DEBUG
+            // Debug builds only: AGENT_TEST_SESSION_END=N simulates a sign-out N s
+            // after start, then kills the process 3.5 s later like Windows would.
+            if (int.TryParse(Environment.GetEnvironmentVariable("AGENT_TEST_SESSION_END"), out var endAfter) && endAfter > 0)
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(endAfter * 1000);
+                    agent.SaveForSessionEnd("sign-out (test)");
+                    await Task.Delay(500);
+                    Environment.Exit(0);
+                });
+#endif
 
             if (cfg.Once)
                 return RunOnce(cfg, state, id, policy, auth, agent);
@@ -530,6 +545,10 @@ internal sealed class Agent
     private long _suspendedAtTicks; // UTC DateTime ticks of the last suspend, 0 = none; set from the SystemEvents thread
     private int _uploadFailures;
     private int _spoolErrors;
+    // A10: the session-end handler runs on another thread. _sync guards the
+    // buffer and open segment; _flushGate allows one upload at a time.
+    private readonly object _sync = new();
+    private readonly SemaphoreSlim _flushGate = new(1, 1);
 
     public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth)
     { _cfg = cfg; _state = state; _id = id; _policy = policy; _auth = auth; }
@@ -538,7 +557,7 @@ internal sealed class Agent
     public DeviceMode Mode => _auth.Mode;
 
     // Drops the open interval without recording it (used while disabled/retired).
-    public void DiscardCurrent() => _current = null;
+    public void DiscardCurrent() { lock (_sync) _current = null; }
 
     public void SampleOnce()
     {
@@ -553,6 +572,11 @@ internal sealed class Agent
         var tick = AgentClock.TickMs;
         var awake = AgentClock.AwakeMs;
 
+        lock (_sync) Record(fg, title, isIdle, now, tick, awake, policy);
+    }
+
+    private void Record((string ProcessName, string? WindowTitle) fg, string? title, bool isIdle, DateTime now, long tick, long awake, Policy policy)
+    {
         CloseAcrossGap(now, tick, awake, policy);
 
         if (_current is not null && (_current.ProcessName != fg.ProcessName || _current.IsIdle != isIdle))
@@ -648,27 +672,69 @@ internal sealed class Agent
         _current = null;
     }
 
-    public async Task Flush()
-    {
-        if (Mode == DeviceMode.Retired) { _current = null; _buffer.Clear(); return; }
-        CloseSegment(FlushEnd());
-        if (!HasToken || Mode == DeviceMode.Disabled)
-        {
-            // Not enrolled yet (A1), re-enrolling or disabled (A2): keep everything
-            // on disk until the device is accepted again, then upload the backlog.
-            if (_buffer.Count > 0 && TrySpoolBuffer())
-                AgentLog.Debug(LogCode.Offline, "not enrolled yet, events spooled");
-            return;
-        }
-        var maxBatch = _policy.Current.MaxBatchSize;
-        // If the spool is locked (antivirus, backup), upload just the in-memory
-        // events this time and leave the spool for a later flush (A3).
-        var spoolRead = TryReadSpool(out var spooled);
-        var pending = new List<Event>(spooled);
-        pending.AddRange(_buffer);
-        if (pending.Count == 0) return;
+    // Uploads the spool plus the in-memory buffer (one batch). Safe to call from
+    // the capture loop and from the shutdown handler at the same time (A10):
+    // only one upload runs at once, the buffer is locked, and only the spool
+    // lines that were actually uploaded are removed, so events appended
+    // meanwhile are never lost. gateTimeout: how long to wait for an upload
+    // already in progress (null = wait as long as it takes).
+    public async Task Flush() => await Flush(null);
 
-        var batch = pending.Take(maxBatch).ToList();
+    public async Task<bool> Flush(TimeSpan? gateTimeout)
+    {
+        if (gateTimeout is { } gt) { if (!await _flushGate.WaitAsync(gt)) return false; }
+        else await _flushGate.WaitAsync();
+        try { return await FlushLocked(); }
+        finally { _flushGate.Release(); }
+    }
+
+    // Returns true when everything taken was uploaded (or there was nothing to send).
+    private async Task<bool> FlushLocked()
+    {
+        List<Event> pending;
+        int fromSpool, fromMemory;
+        bool spoolRead;
+        lock (_sync)
+        {
+            if (Mode == DeviceMode.Retired) { _current = null; _buffer.Clear(); return true; }
+            // Close the open activity for this upload and carry it straight on
+            // from the same moment, so the seconds until the next sample are not
+            // lost. After a gap (FlushEnd fell back to the last sample) it is not
+            // carried on: the next sample starts fresh.
+            var open = _current;
+            var end = FlushEnd();
+            CloseSegment(end);
+            if (open is not null && end != _lastSampleWall)
+                _current = new Segment(open.ProcessName, open.WindowTitle, open.IsIdle, end);
+            if (!HasToken || Mode == DeviceMode.Disabled)
+            {
+                // Not enrolled yet (A1), re-enrolling or disabled (A2): keep everything
+                // on disk until the device is accepted again, then upload the backlog.
+                if (_buffer.Count > 0 && TrySpoolBuffer())
+                    AgentLog.Debug(LogCode.Offline, "not enrolled yet, events spooled");
+                return false;
+            }
+            // If the spool is locked (antivirus, backup), upload just the in-memory
+            // events this time and leave the spool for a later flush (A3).
+            spoolRead = TryReadSpool(out var spooled);
+            var maxBatch = Math.Max(1, _policy.Current.MaxBatchSize);
+            fromSpool = Math.Min(spooled.Count, maxBatch);
+            fromMemory = Math.Min(_buffer.Count, maxBatch - fromSpool);
+            pending = spooled.Take(fromSpool).Concat(_buffer.Take(fromMemory)).ToList();
+            _buffer.RemoveRange(0, fromMemory); // taken; put back on failure
+        }
+        if (pending.Count == 0) return true;
+        var memoryPart = pending.Skip(fromSpool).ToList();
+
+        void PutBack(bool spool)
+        {
+            lock (_sync)
+            {
+                _buffer.InsertRange(0, memoryPart);
+                if (spool) TrySpoolBuffer();
+            }
+        }
+
         var employee = new Dictionary<string, object?>
         {
             ["localAccountKey"] = _id.LocalAccountKey,
@@ -677,7 +743,7 @@ internal sealed class Agent
         if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed)
             employee["claimCode"] = _cfg.ClaimCode;
 
-        var body = JsonSerializer.Serialize(new { employee, events = batch, sessionEvents = Array.Empty<object>(), agentVersion = AgentInfo.Version });
+        var body = JsonSerializer.Serialize(new { employee, events = pending, sessionEvents = Array.Empty<object>(), agentVersion = AgentInfo.Version });
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/ingest") { Content = Program.Json(body) };
@@ -687,8 +753,8 @@ internal sealed class Agent
             {
                 // Refused (A2): keep the events for after re-enrol/re-enable,
                 // unless the device was retired (then they are discarded).
-                if (Mode == DeviceMode.Retired) _buffer.Clear(); else TrySpoolBuffer();
-                return;
+                if (Mode == DeviceMode.Retired) lock (_sync) _buffer.Clear(); else PutBack(spool: true);
+                return false;
             }
             if (!res.IsSuccessStatusCode)
             {
@@ -699,31 +765,56 @@ internal sealed class Agent
 
             _auth.MarkAccepted();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : batch.Count;
-            if (spoolRead)
+            var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
+            if (spoolRead && fromSpool > 0)
             {
-                // A failed clear only means some events are sent again; the server
-                // de-duplicates on clientEventId.
-                try { Spool.Clear(_cfg.SpoolPath); }
-                catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not clear the spool; events will be re-sent and de-duplicated", ex); }
+                // A failed removal only means some events are sent again; the
+                // server de-duplicates on clientEventId.
+                try { Spool.RemoveFirst(_cfg.SpoolPath, fromSpool); }
+                catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not trim the spool; events will be re-sent and de-duplicated", ex); }
             }
-            _buffer.Clear();
-            _buffer.AddRange(pending.Skip(maxBatch));
             if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed) { _state.Claimed = true; Program.TrySaveState(_cfg, _state); }
             if (_uploadFailures > 0)
                 AgentLog.Info(LogCode.Upload, $"upload recovered after {_uploadFailures} failed attempt(s); uploaded {accepted} event(s)");
             else
                 AgentLog.Debug(LogCode.Upload, $"uploaded {accepted} event(s)");
             _uploadFailures = 0;
+            return true;
         }
         catch (Exception ex)
         {
-            TrySpoolBuffer();
+            PutBack(spool: true);
             _uploadFailures++;
             // Log the first failure and then every 10th, so a long outage does not flood the log.
             if (_uploadFailures == 1 || _uploadFailures % 10 == 0)
                 AgentLog.Warn(LogCode.For(ex, LogCode.Offline), $"upload failed (attempt {_uploadFailures}), {pending.Count} event(s) kept for retry", ex);
+            return false;
         }
+    }
+
+    // A10: Windows is ending the session (sign-out, shutdown, restart). Close
+    // the open activity and write everything to the spool first (fast, local),
+    // then try to upload for up to 3 s. Whatever does not make it is uploaded
+    // at the next sign-in. Called on the SystemEvents thread.
+    public void SaveForSessionEnd(string reason)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int saved;
+        lock (_sync)
+        {
+            CloseSegment(FlushEnd());
+            saved = _buffer.Count;
+            TrySpoolBuffer();
+        }
+        AgentLog.Info(LogCode.Shutdown, $"{reason}: {saved} event(s) saved to the spool, uploading for up to 3 s");
+        if (!HasToken || Mode != DeviceMode.Active) return;
+        try
+        {
+            var upload = Flush(TimeSpan.FromSeconds(1));
+            var done = upload.Wait(TimeSpan.FromSeconds(3) - sw.Elapsed > TimeSpan.Zero ? TimeSpan.FromSeconds(3) - sw.Elapsed : TimeSpan.Zero);
+            AgentLog.Info(LogCode.Shutdown, done && upload.Result ? $"{reason}: upload finished in {sw.ElapsedMilliseconds} ms" : $"{reason}: upload not finished, the spool is uploaded at next sign-in");
+        }
+        catch (Exception ex) { AgentLog.Warn(LogCode.Shutdown, $"{reason}: upload failed, the spool is uploaded at next sign-in", ex); }
     }
 
     // Moves the in-memory buffer to the spool. If the spool cannot be written
