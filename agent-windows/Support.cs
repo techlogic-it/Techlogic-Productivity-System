@@ -143,6 +143,8 @@ internal sealed class Policy
     // MonitoringSetting.workTrackerEnabled). Independent of screenshots/activity
     // tracking, which run regardless of this.
     public bool WorkTrackerEnabled { get; set; }
+    // Server's policy id (D1), echoed in the heartbeat so the server can say "refresh".
+    public string? Version { get; set; }
     // Server switch for Debug-level logging on this company's agents (I1).
     public bool DebugLogging { get; set; }
 

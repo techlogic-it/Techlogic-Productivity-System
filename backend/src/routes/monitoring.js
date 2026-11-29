@@ -3,7 +3,8 @@ import asyncHandler from 'express-async-handler';
 import fs from 'fs';
 import path from 'path';
 
-import { authenticateAgent, generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js';
+import { authenticateAgent, authenticateAgentAllowDisabled, generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js';
+import { sanitizeHeartbeat, reportedState, changeKey, policyVersion } from '../lib/device-health.js';
 import { hashEnrollmentKey } from '../lib/enrollment.js';
 import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStorageHealth } from '../lib/screenshots.js';
 import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
@@ -171,7 +172,44 @@ async function policyForDevice(device) {
 
 // GET /api/monitoring/config â€” agent pulls current policy.
 router.get('/config', authenticateAgent, asyncHandler(async (req, res) => {
-  res.json({ policy: await policyForDevice(req.device) });
+  const policy = await policyForDevice(req.device);
+  res.json({ policy, policyVersion: policyVersion(policy) });
+}));
+
+// POST /api/monitoring/heartbeat (D1): the agent's health every 5 minutes and
+// on state changes, separate from activity uploads. Accepted for disabled
+// devices too, so they stay visible. The response is the control channel:
+// policy refresh now, diagnostics (I4) and updates (F5) later.
+router.post('/heartbeat', authenticateAgentAllowDisabled, asyncHandler(async (req, res) => {
+  const device = req.device;
+  const now = new Date();
+  const h = sanitizeHeartbeat(req.body, now);
+  const state = reportedState(h, now);
+  const key = changeKey(h, state);
+  const previous = await prisma.deviceHealth.findUnique({ where: { deviceId: device.id }, select: { changeKey: true } });
+  const data = { ...h, organisationId: device.organisationId, lastHeartbeatAt: now, reportedState: state, changeKey: key };
+  await prisma.deviceHealth.upsert({ where: { deviceId: device.id }, create: { deviceId: device.id, ...data }, update: data });
+  const writes = [
+    prisma.monitoredDevice.update({ where: { id: device.id }, data: { lastSeenAt: now, agentVersion: h.agentVersion ?? undefined } }),
+  ];
+  if (previous?.changeKey !== key) {
+    writes.push(prisma.deviceHealthEvent.create({
+      data: {
+        deviceId: device.id, organisationId: device.organisationId, at: now, source: 'agent', state,
+        detail: { sessionState: h.sessionState, lastErrorType: h.lastErrorType, lastErrorMessage: h.lastErrorMessage, consecutiveFailures: h.consecutiveFailures },
+      },
+    }));
+  }
+  await Promise.all(writes);
+
+  const current = device.status === 'ACTIVE' ? policyVersion(await policyForDevice(device)) : null;
+  res.json({
+    status: device.status,
+    policyVersion: current,
+    refreshPolicy: !!current && !!h.policyVersion && h.policyVersion !== current,
+    uploadDiagnostics: false, // I4
+    updateAvailable: null, // F5
+  });
 }));
 
 // Resolve the MonitoredEmployee an ingest batch belongs to. Three paths:

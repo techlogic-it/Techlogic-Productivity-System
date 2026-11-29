@@ -109,6 +109,9 @@ internal sealed class DeviceAuth
         _wake.Release();
     }
 
+    // D1: the heartbeat says the policy changed; fetch it now.
+    public void RequestRefresh() => _wake.Release();
+
     // Wakes early when Handle or MarkAccepted changes something.
     public async Task WaitAsync(TimeSpan timeout, CancellationToken token)
     {

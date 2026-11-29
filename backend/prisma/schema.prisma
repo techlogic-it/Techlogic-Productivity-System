@@ -230,6 +230,59 @@ model NotMonitoredLog {
   @@index([organisationId, resolvedAt, lastSeenAt])
 }
 
+// Latest heartbeat values per device (D1). One row per device, overwritten on
+// every heartbeat; history goes to DeviceHealthEvent only on change.
+model DeviceHealth {
+  deviceId            String          @id
+  device              MonitoredDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  organisationId      String?
+  lastHeartbeatAt     DateTime
+  agentVersion        String?
+  osVersion           String?
+  uptimeSec           Int?
+  processRestarts     Int             @default(0)
+  sessionState        String? // active | idle | locked | signed_out
+  lastUploadAt        DateTime?
+  spoolCount          Int             @default(0)
+  spoolOldestAt       DateTime?
+  quarantinedCount    Int             @default(0)
+  lastErrorType       String?
+  lastErrorMessage    String?
+  lastErrorAt         DateTime?
+  consecutiveFailures Int             @default(0)
+  proxyDetected       Boolean         @default(false)
+  clockSkewSec        Int?
+  policyVersion       String?
+  widgetShown         Boolean?
+  screenshotsEnabled  Boolean?
+  lastScreenshotError String?
+  notMonitored        Boolean         @default(false)
+  reportedState       String // agent's view: OK | DEGRADED | NOT_MONITORED
+  changeKey           String?
+  // Set by the liveness monitor (D2): HEALTHY, SILENT, ...
+  healthState         String?
+  healthStateSince    DateTime?
+  updatedAt           DateTime        @updatedAt
+
+  @@index([organisationId])
+}
+
+// Health history: a row only when something changes (D1 agent reports, D2
+// monitor state changes), so it stays small.
+model DeviceHealthEvent {
+  id             String          @id @default(uuid())
+  deviceId       String
+  device         MonitoredDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  organisationId String?
+  at             DateTime        @default(now())
+  source         String // agent | monitor
+  state          String
+  detail         Json?
+
+  @@index([deviceId, at])
+  @@index([organisationId, at])
+}
+
 enum DeviceDisabledReason {
   BY_ADMIN
   PERSON_REMOVED
@@ -300,6 +353,8 @@ model MonitoredDevice {
   sessionEvents SessionEvent[]
   summaries     ActivitySummary[]
   notMonitored  NotMonitoredLog[]
+  health        DeviceHealth?
+  healthEvents  DeviceHealthEvent[]
 }
 
 // A monitored person. Kept separate from User; userId optionally links to the
