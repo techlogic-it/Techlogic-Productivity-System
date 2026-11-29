@@ -45,6 +45,10 @@ internal static class Program
             AgentLog.Error(LogCode.Unhandled, "unobserved task exception", e.Exception);
             e.SetObserved();
         };
+        // I2: one command that tests everything and writes a report.
+        if (args.Any(x => x.Equals("--diagnose", StringComparison.OrdinalIgnoreCase)))
+            return Diagnose.Run(args, show: !args.Contains("--no-window"));
+
         AgentLog.Info(LogCode.Startup, $"agent starting (pid {Environment.ProcessId}, os {Environment.OSVersion.VersionString}, 64-bit {Environment.Is64BitProcess}, log dir {AgentLog.Directory ?? "none"})");
 
         // One agent per user session (A4). "Local\" scopes the mutex to this
