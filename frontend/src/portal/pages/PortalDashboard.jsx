@@ -8,6 +8,7 @@ import PortalProviderDashboard from './PortalProviderDashboard';
 import { RingStat, hrsShort, RING } from '../components/RingStat';
 import TrendChart from '../components/TrendChart';
 import AppUsageBars from '../components/AppUsageBars';
+import NotMonitoredBanner from '../components/NotMonitoredBanner';
 
 function Kpi({ label, value, sub }) {
   return (
@@ -157,6 +158,7 @@ function CompanyDashboard({ providerOrgId, providerOrgName }) {
 
   return (
     <div className="max-w-6xl">
+      <NotMonitoredBanner orgId={reportOrgId} />
       <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
         <h1 className="text-xl font-bold text-gray-800">{providerOrgName ? `${providerOrgName} — productivity` : 'Dashboard'}</h1>
         <div className="flex items-center gap-2 text-sm flex-wrap">

@@ -64,6 +64,7 @@ model Organisation {
   taskTypes      TaskType[]
   workSessions   WorkSession[]
   storages       OrgStorage[]
+  notMonitored   NotMonitoredLog[]
 }
 
 // A company's OWN S3-compatible bucket for screenshots, used instead of the
@@ -206,6 +207,29 @@ enum ProductivityWeight {
   NON_PRODUCTIVE
 }
 
+// One row per person whose uploads are being turned away (G2): over the seat
+// limit, or removed by an admin while their agent keeps sending. Shown as a
+// portal banner and emailed once per episode.
+model NotMonitoredLog {
+  id              String             @id @default(uuid())
+  organisationId  String
+  organisation    Organisation       @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  deviceId        String?
+  device          MonitoredDevice?   @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  localAccountKey String
+  displayName     String?
+  employeeId      String? // set when the person exists (removed by admin)
+  reason          DeactivationReason
+  firstSeenAt     DateTime
+  lastSeenAt      DateTime
+  count           Int                @default(1)
+  notifiedAt      DateTime?
+  resolvedAt      DateTime?
+
+  @@unique([organisationId, localAccountKey])
+  @@index([organisationId, resolvedAt, lastSeenAt])
+}
+
 enum DeactivationReason {
   UNINSTALLED
   REMOVED_BY_ADMIN
@@ -255,6 +279,7 @@ model MonitoredDevice {
   events        ActivityEvent[]
   sessionEvents SessionEvent[]
   summaries     ActivitySummary[]
+  notMonitored  NotMonitoredLog[]
 }
 
 // A monitored person. Kept separate from User; userId optionally links to the

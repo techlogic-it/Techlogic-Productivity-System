@@ -2,6 +2,7 @@ import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 
 import prisma from '../prisma.js';
+import { openWhere } from '../lib/not-monitored.js';
 import {
   authenticatePortal,
   requirePortalRole,
@@ -174,6 +175,13 @@ router.get(
       _count: { _all: true },
     });
     const empByOrg = Object.fromEntries(activeEmp.map((a) => [a.organisationId, a._count._all]));
+    // People turned away (seat limit / removed but still sending), G2.
+    const rejected = await prisma.notMonitoredLog.groupBy({
+      by: ['organisationId'],
+      where: { ...openWhere(null), organisationId: { in: orgs.map((o) => o.id) } },
+      _count: { _all: true },
+    });
+    const rejectedByOrg = Object.fromEntries(rejected.map((a) => [a.organisationId, a._count._all]));
     // Monthly revenue = price/seat × licences (seat limit); unlimited-seat companies
     // use the flat fee. null = not priced yet.
     const monthlyRevenueOf = (o) => {
@@ -185,6 +193,7 @@ router.get(
       ...o,
       activeDeviceCount: activeByOrg[o.id] || 0,
       monitoredUserCount: empByOrg[o.id] || 0,
+      notMonitoredCount: rejectedByOrg[o.id] || 0,
       monthlyRevenue: monthlyRevenueOf(o),
     })));
   }),

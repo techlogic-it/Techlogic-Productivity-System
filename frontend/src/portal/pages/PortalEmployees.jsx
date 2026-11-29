@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import portalApi from '../portalApi';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
+import NotMonitoredBanner from '../components/NotMonitoredBanner';
 
 const CLAIM_BADGE = {
   CLAIMED: 'bg-green-100 text-green-700',
@@ -93,6 +94,7 @@ export default function PortalEmployees() {
 
   return (
     <div className="max-w-5xl">
+      <NotMonitoredBanner orgId={isProvider ? companyFilter : org?.id} />
       <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
         <h1 className="text-xl font-bold text-gray-800">People</h1>
         <div className="flex items-center gap-3 flex-wrap">

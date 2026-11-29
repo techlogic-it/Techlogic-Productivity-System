@@ -54,6 +54,7 @@ export default function PortalProviderDashboard() {
   }, []);
 
   const totalActive = orgs.reduce((s, o) => s + (o.monitoredUserCount || 0), 0);
+  const withRejected = orgs.filter((o) => o.notMonitoredCount > 0);
   const monthlyRevenue = orgs.reduce((s, o) => s + (o.monthlyRevenue || 0), 0);
   const renewalsSoon = orgs.filter((o) => { const n = daysUntil(o.renewalDate); return n != null && n <= 30; }).length;
   const unpriced = orgs.filter((o) => o.monthlyRevenue == null).length;
@@ -71,6 +72,11 @@ export default function PortalProviderDashboard() {
     <div className="max-w-6xl">
       <h1 className="text-xl font-bold text-gray-800 mb-4">Overview</h1>
       {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">{error}</div>}
+      {withRejected.length > 0 && (
+        <div className="mb-4 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm px-3 py-2">
+          {withRejected.reduce((n, o) => n + o.notMonitoredCount, 0)} people at {withRejected.length} {withRejected.length === 1 ? 'company are' : 'companies are'} sending data that is not recorded (seat limit or removed): {withRejected.map((o) => `${o.name} (${o.notMonitoredCount})`).join(', ')}.
+        </div>
+      )}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         <Kpi label="Companies" value={orgs.length} sub="using the product" />
@@ -96,6 +102,7 @@ export default function PortalProviderDashboard() {
                   <th className="text-left font-medium px-3 py-2">Company</th>
                   <th className="text-right font-medium px-3 py-2">Active people</th>
                   <th className="text-right font-medium px-3 py-2">Licences</th>
+                  <th className="text-right font-medium px-3 py-2" title="People whose agent is sending but who are not monitored (seat limit or removed)">Not monitored</th>
                   <th className="text-left font-medium px-3 py-2">Renewal</th>
                   <th className="text-right font-medium px-3 py-2">£/seat</th>
                   <th className="text-right font-medium px-3 py-2">Monthly revenue</th>
@@ -108,6 +115,7 @@ export default function PortalProviderDashboard() {
                     <td className="px-3 py-2 font-medium text-gray-800">{o.name}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-gray-700">{o.monitoredUserCount ?? 0}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-gray-500">{o.seatLimit != null ? o.seatLimit : '∞'}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{o.notMonitoredCount ? <span className="font-medium text-amber-700">{o.notMonitoredCount}</span> : <span className="text-gray-400">0</span>}</td>
                     <td className="px-3 py-2"><RenewalCell dateStr={o.renewalDate} /></td>
                     <td className="px-3 py-2 text-right tabular-nums text-gray-500">{o.pricePerSeat != null ? gbp(o.pricePerSeat) : (o.flatMonthlyFee != null ? 'flat' : '—')}</td>
                     <td className="px-3 py-2 text-right tabular-nums font-medium text-gray-800">{gbp(o.monthlyRevenue) ?? <span className="text-amber-600 font-normal">unpriced</span>}</td>
@@ -119,6 +127,7 @@ export default function PortalProviderDashboard() {
                   <td className="px-3 py-2">Total</td>
                   <td className="px-3 py-2 text-right tabular-nums">{totalActive}</td>
                   <td className="px-3 py-2"></td>
+                  <td className="px-3 py-2 text-right tabular-nums">{withRejected.reduce((n, o) => n + o.notMonitoredCount, 0) || ''}</td>
                   <td className="px-3 py-2"></td>
                   <td className="px-3 py-2"></td>
                   <td className="px-3 py-2 text-right tabular-nums">{gbp(monthlyRevenue) ?? '£0'}/mo</td>

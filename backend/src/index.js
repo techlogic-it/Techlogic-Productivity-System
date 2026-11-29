@@ -13,6 +13,7 @@ import portalMonitoringRouter from './routes/portal-monitoring.js';
 import portalWorkRouter from './routes/portal-work.js';
 import { runMonitoringRollup, runMonitoringRetention } from './lib/monitoring-rollup.js';
 import { runDigests } from './lib/digests.js';
+import { runNotMonitoredAlerts } from './lib/not-monitored.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
 
 const app = express();
@@ -72,4 +73,7 @@ app.listen(PORT, () => {
   // Email digests — tick every 15 min; runDigests sends each company's daily/weekly
   // digest once, at its local send hour (de-duped via *SentOn markers).
   setInterval(() => runDigests().catch((e) => console.error('[digests]', e.message)), 15 * 60 * 1000);
+  // "Not monitored" alerts (G2): every 15 min, one email per company per episode.
+  setTimeout(() => runNotMonitoredAlerts().catch((e) => console.error('[not-monitored]', e.message)), 30000);
+  setInterval(() => runNotMonitoredAlerts().catch((e) => console.error('[not-monitored]', e.message)), 15 * 60 * 1000);
 });
