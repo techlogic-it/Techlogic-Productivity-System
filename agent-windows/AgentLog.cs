@@ -180,6 +180,7 @@ internal static class LogCode
     public const string ScreenshotUploadFailed = "SCREENSHOT_UPLOAD_FAILED";
     public const string WorkTrackerFailed = "WORKTRACKER_FAILED";
     public const string Power = "POWER";
+    public const string Session = "SESSION";
     public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";

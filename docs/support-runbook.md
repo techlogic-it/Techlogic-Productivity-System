@@ -57,7 +57,7 @@ Health states from the heartbeat (Healthy, Degraded, Offline, Stale, story D3) w
 
 ## Agent log codes
 
-Informational codes (`STARTUP`, `SHUTDOWN`, `CONFIG`, `IDENTITY`, `ENROLL`, `POLICY`, `UPLOAD`, `STATE`, `SCREENSHOT`, `POWER`) are normal. The rest are listed by area.
+Informational codes (`STARTUP`, `SHUTDOWN`, `CONFIG`, `IDENTITY`, `ENROLL`, `POLICY`, `UPLOAD`, `STATE`, `SCREENSHOT`, `POWER`, `SESSION`) are normal. `SESSION` lines record sign-in, sign-out, lock, unlock, sleep, wake, shutdown and agent start/stop (C1). The rest are listed by area.
 
 ### Startup and configuration
 

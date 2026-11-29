@@ -81,9 +81,16 @@ internal static class Program
             // Sleep/hibernate (B1): the agent closes the open activity at the
             // moment of suspend so the time asleep is never counted.
             Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) => agent.OnPowerModeChanged(e.Mode);
-            // A10: save the last minute of activity at sign-out and shutdown.
-            Microsoft.Win32.SystemEvents.SessionEnding += (_, e) =>
-                agent.SaveForSessionEnd(e.Reason == Microsoft.Win32.SessionEndReasons.Logoff ? "sign-out" : "shutdown");
+            // A10 + C1: at sign-out/shutdown record the event, then save and upload.
+            void OnSessionEnding(bool logoff)
+            {
+                agent.RecordSession(logoff ? SessionType.Logout : SessionType.Shutdown);
+                agent.RecordAgentStop();
+                agent.SaveForSessionEnd(logoff ? "sign-out" : "shutdown");
+            }
+            Microsoft.Win32.SystemEvents.SessionEnding += (_, e) => OnSessionEnding(e.Reason == Microsoft.Win32.SessionEndReasons.Logoff);
+            // C1: lock, unlock, remote connect/disconnect.
+            Microsoft.Win32.SystemEvents.SessionSwitch += (_, e) => agent.OnSessionSwitch(e.Reason);
 #if DEBUG
             // Debug builds only: AGENT_TEST_SESSION_END=N simulates a sign-out N s
             // after start, then kills the process 3.5 s later like Windows would.
@@ -91,11 +98,20 @@ internal static class Program
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(endAfter * 1000);
-                    agent.SaveForSessionEnd("sign-out (test)");
+                    OnSessionEnding(logoff: true);
                     await Task.Delay(500);
                     Environment.Exit(0);
                 });
+            // AGENT_TEST_SESSION_EVENTS="3=SessionLock,8=SessionUnlock" fires
+            // SessionSwitch reasons N s after start.
+            foreach (var part in (Environment.GetEnvironmentVariable("AGENT_TEST_SESSION_EVENTS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = part.Split('=');
+                if (kv.Length == 2 && int.TryParse(kv[0], out var at) && Enum.TryParse<Microsoft.Win32.SessionSwitchReason>(kv[1], out var reason))
+                    _ = Task.Run(async () => { await Task.Delay(at * 1000); agent.OnSessionSwitch(reason); });
+            }
 #endif
+            if (!cfg.Once) agent.RecordStart();
 
             if (cfg.Once)
                 return RunOnce(cfg, state, id, policy, auth, agent);
@@ -115,6 +131,7 @@ internal static class Program
                 Application.Run(context);
             }
 
+            agent.RecordAgentStop(); // C1, before the final flush so it is uploaded
             AgentLog.Info(LogCode.Shutdown, "shutting down with a final flush");
             cts.Cancel();
             backgroundLoop.GetAwaiter().GetResult();
@@ -549,9 +566,65 @@ internal sealed class Agent
     // buffer and open segment; _flushGate allows one upload at a time.
     private readonly object _sync = new();
     private readonly SemaphoreSlim _flushGate = new(1, 1);
+    // C1: session events go to their own spool file the moment they happen.
+    private readonly string _sessionSpool;
+    private readonly List<SessionEventRecord> _sessionPending = new(); // only if the file could not be written
+    private int _agentStopRecorded;
 
     public Agent(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth)
-    { _cfg = cfg; _state = state; _id = id; _policy = policy; _auth = auth; }
+    {
+        _cfg = cfg; _state = state; _id = id; _policy = policy; _auth = auth;
+        var sp = string.IsNullOrEmpty(cfg.SpoolPath) ? "agent.spool.jsonl" : cfg.SpoolPath;
+        _sessionSpool = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(sp)) ?? ".", Path.GetFileNameWithoutExtension(sp) + ".session.jsonl");
+    }
+
+    // ── Session events (C1) ──────────────────────────────────────────────────
+    public void RecordSession(string type, DateTime? at = null, string? clientEventId = null)
+    {
+        if (Mode != DeviceMode.Active) return; // disabled/retired: capture nothing (A2)
+        var e = new SessionEventRecord
+        {
+            clientEventId = clientEventId ?? Guid.NewGuid().ToString(),
+            type = type,
+            occurredAt = (at ?? AgentClock.UtcNow).ToString("O"),
+        };
+        try { Spool.Append(_sessionSpool, new[] { e }); }
+        catch (Exception ex)
+        {
+            lock (_sync) _sessionPending.Add(e);
+            AgentLog.Warn(LogCode.SpoolLocked, $"could not write {type} to the session spool, kept in memory", ex);
+        }
+        AgentLog.Info(LogCode.Session, $"{type} at {e.occurredAt}");
+    }
+
+    // AGENT_START, plus LOGIN at the real Windows sign-in time. LOGIN has a
+    // stable id per sign-in, so an agent restart does not record it twice.
+    public void RecordStart()
+    {
+        var logon = SessionInfo.LogonTimeUtc();
+        if (logon is { } t)
+            RecordSession(SessionType.Login, t, SessionInfo.StableId($"{_id.LocalAccountKey}|{_id.DeviceName}|LOGIN|{t.Ticks}"));
+        RecordSession(SessionType.AgentStart);
+    }
+
+    public void RecordAgentStop()
+    {
+        if (Interlocked.Exchange(ref _agentStopRecorded, 1) == 0) RecordSession(SessionType.AgentStop);
+    }
+
+    public void OnSessionSwitch(Microsoft.Win32.SessionSwitchReason reason)
+    {
+        var type = reason switch
+        {
+            Microsoft.Win32.SessionSwitchReason.SessionLock => SessionType.Lock,
+            Microsoft.Win32.SessionSwitchReason.SessionUnlock => SessionType.Unlock,
+            Microsoft.Win32.SessionSwitchReason.RemoteConnect => SessionType.RemoteConnect,
+            Microsoft.Win32.SessionSwitchReason.RemoteDisconnect => SessionType.RemoteDisconnect,
+            Microsoft.Win32.SessionSwitchReason.SessionLogoff => SessionType.Logout,
+            _ => null,
+        };
+        if (type is not null) RecordSession(type);
+    }
 
     public bool HasToken => !string.IsNullOrEmpty(_state.AgentToken);
     public DeviceMode Mode => _auth.Mode;
@@ -636,10 +709,12 @@ internal sealed class Agent
         {
             Interlocked.Exchange(ref _suspendedAtTicks, AgentClock.UtcNow.Ticks);
             AgentLog.Info(LogCode.Power, "SLEEP: PC is suspending");
+            RecordSession(SessionType.Sleep);
         }
         else if (mode == Microsoft.Win32.PowerModes.Resume)
         {
             AgentLog.Info(LogCode.Power, "WAKE: PC resumed");
+            RecordSession(SessionType.Wake);
         }
     }
 
@@ -692,11 +767,17 @@ internal sealed class Agent
     private async Task<bool> FlushLocked()
     {
         List<Event> pending;
-        int fromSpool, fromMemory;
+        List<SessionEventRecord> sessions;
+        int fromSpool, fromMemory, sessionFromSpool, sessionFromMemory;
         bool spoolRead;
         lock (_sync)
         {
-            if (Mode == DeviceMode.Retired) { _current = null; _buffer.Clear(); return true; }
+            if (Mode == DeviceMode.Retired)
+            {
+                _current = null; _buffer.Clear(); _sessionPending.Clear();
+                try { Spool.Clear(_sessionSpool); } catch { /* best effort */ }
+                return true;
+            }
             // Close the open activity for this upload and carry it straight on
             // from the same moment, so the seconds until the next sample are not
             // lost. After a gap (FlushEnd fell back to the last sample) it is not
@@ -718,12 +799,20 @@ internal sealed class Agent
             // events this time and leave the spool for a later flush (A3).
             spoolRead = TryReadSpool(out var spooled);
             var maxBatch = Math.Max(1, _policy.Current.MaxBatchSize);
+            // C1: session events first (few, and they matter for attendance).
+            List<SessionEventRecord> sessionSpooled;
+            try { sessionSpooled = Spool.ReadAll<SessionEventRecord>(_sessionSpool); }
+            catch (Exception ex) { sessionSpooled = new(); AgentLog.Debug(LogCode.SpoolLocked, $"could not read the session spool this time: {AgentLog.Describe(ex)}"); }
+            sessionFromSpool = Math.Min(sessionSpooled.Count, maxBatch);
+            sessionFromMemory = Math.Min(_sessionPending.Count, maxBatch - sessionFromSpool);
+            sessions = sessionSpooled.Take(sessionFromSpool).Concat(_sessionPending.Take(sessionFromMemory)).ToList();
+            maxBatch = Math.Max(0, maxBatch - sessions.Count);
             fromSpool = Math.Min(spooled.Count, maxBatch);
             fromMemory = Math.Min(_buffer.Count, maxBatch - fromSpool);
             pending = spooled.Take(fromSpool).Concat(_buffer.Take(fromMemory)).ToList();
             _buffer.RemoveRange(0, fromMemory); // taken; put back on failure
         }
-        if (pending.Count == 0) return true;
+        if (pending.Count == 0 && sessions.Count == 0) return true;
         var memoryPart = pending.Skip(fromSpool).ToList();
 
         void PutBack(bool spool)
@@ -743,7 +832,7 @@ internal sealed class Agent
         if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed)
             employee["claimCode"] = _cfg.ClaimCode;
 
-        var body = JsonSerializer.Serialize(new { employee, events = pending, sessionEvents = Array.Empty<object>(), agentVersion = AgentInfo.Version });
+        var body = JsonSerializer.Serialize(new { employee, events = pending, sessionEvents = sessions, agentVersion = AgentInfo.Version });
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cfg.ServerUrl}/api/monitoring/ingest") { Content = Program.Json(body) };
@@ -766,6 +855,18 @@ internal sealed class Agent
             _auth.MarkAccepted();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             var accepted = doc.RootElement.TryGetProperty("acceptedEvents", out var a) ? a.GetInt32() : pending.Count;
+            if (sessions.Count > 0)
+            {
+                // Rejected session events (C2) are not retried: they would be rejected again.
+                if (doc.RootElement.TryGetProperty("rejectedSessionEvents", out var rej) && rej.ValueKind == JsonValueKind.Array && rej.GetArrayLength() > 0)
+                    AgentLog.Warn(LogCode.UploadFailed, $"server rejected {rej.GetArrayLength()} session event(s): {AgentLog.Truncate(rej.ToString())}");
+                lock (_sync) _sessionPending.RemoveRange(0, Math.Min(sessionFromMemory, _sessionPending.Count));
+                if (sessionFromSpool > 0)
+                {
+                    try { Spool.RemoveFirst<SessionEventRecord>(_sessionSpool, sessionFromSpool); }
+                    catch (Exception ex) { AgentLog.Warn(LogCode.SpoolLocked, "uploaded, but could not trim the session spool; events will be re-sent and de-duplicated", ex); }
+                }
+            }
             if (spoolRead && fromSpool > 0)
             {
                 // A failed removal only means some events are sent again; the
