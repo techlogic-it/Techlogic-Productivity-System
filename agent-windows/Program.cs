@@ -37,6 +37,16 @@ internal static class Program
             e.SetObserved();
         };
         AgentLog.Info(LogCode.Startup, $"agent starting (pid {Environment.ProcessId}, os {Environment.OSVersion.VersionString}, 64-bit {Environment.Is64BitProcess}, log dir {AgentLog.Directory ?? "none"})");
+
+        // One agent per user session (A4). "Local\" scopes the mutex to this
+        // session, so fast user switching still gets one agent per user. Two
+        // copies would upload the same activity twice and fight over the spool.
+        using var instance = SingleInstance.TryAcquire(args.Contains("--once"));
+        if (instance is null)
+        {
+            AgentLog.Info(LogCode.AlreadyRunning, "another agent is already running in this session, exiting");
+            return 0;
+        }
         try
         {
             var cfg = Config.Load(args);
@@ -324,6 +334,39 @@ internal static class Program
     internal static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
     // Kept for older call sites; new code should call AgentLog with a LogCode.
     internal static void Log(string msg) => AgentLog.Info("GENERAL", msg);
+}
+
+internal sealed class SingleInstance : IDisposable
+{
+    public const string MutexName = @"Local\TechlogicProductivityAgent";
+    private readonly Mutex _mutex;
+    private bool _owned;
+
+    private SingleInstance(Mutex m) { _mutex = m; _owned = true; }
+
+    // Returns null if another agent in this session holds the mutex. --once
+    // (diagnostics) uses a separate name so support can run it beside a live agent.
+    public static SingleInstance? TryAcquire(bool diagnostic)
+    {
+        var m = new Mutex(false, diagnostic ? MutexName + ".Once" : MutexName);
+        try
+        {
+            if (m.WaitOne(TimeSpan.Zero)) return new SingleInstance(m);
+        }
+        catch (AbandonedMutexException)
+        {
+            // The previous agent died without releasing it; we now own it.
+            return new SingleInstance(m);
+        }
+        m.Dispose();
+        return null;
+    }
+
+    public void Dispose()
+    {
+        if (_owned) { try { _mutex.ReleaseMutex(); } catch { /* released on exit anyway */ } _owned = false; }
+        _mutex.Dispose();
+    }
 }
 
 // Retry schedule for enrolment and policy: 15 s, 30 s, 1 min, 2 min, then

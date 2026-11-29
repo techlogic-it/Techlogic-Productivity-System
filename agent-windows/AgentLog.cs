@@ -157,6 +157,7 @@ internal static class LogCode
 {
     public const string Startup = "STARTUP";
     public const string Shutdown = "SHUTDOWN";
+    public const string AlreadyRunning = "ALREADY_RUNNING";
     public const string Config = "CONFIG";
     public const string ConfigInvalid = "CONFIG_INVALID";
     public const string Identity = "IDENTITY";
