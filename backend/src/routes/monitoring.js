@@ -11,6 +11,7 @@ import { putScreenshot, screenshotsAvailableFor, resolveUploadTarget, recordStor
 import { effectiveScreenshotsEnabled } from '../lib/monitoring-rollup.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
+import { validateActivityEvents } from '../lib/activity-events.js';
 const RETENTION_DAYS = Number(process.env.MON_RETENTION_DAYS) || 90;
 import { DEACTIVATION, deactivationData, REACTIVATION_DATA, inactiveUploadDecision, seatState } from '../lib/employee-status.js';
 import { recordNotMonitored, resolveNotMonitored } from '../lib/not-monitored.js';
@@ -379,9 +380,8 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
   if (!localKey && !employee?.claimCode) {
     return res.status(400).json({ error: 'employee.localAccountKey (or entraUserId/upn) is required' });
   }
-  if (events.length + sessionEvents.length > AGENT_POLICY.maxBatchSize) {
-    return res.status(413).json({ error: `Batch exceeds ${AGENT_POLICY.maxBatchSize} events` });
-  }
+  // G6: an oversized batch is no longer refused whole; events past the limit
+  // are rejected individually (see validateActivityEvents) and resent later.
 
   const why = {};
   const emp = await resolveEmployee(device, employee, localKey, why);
@@ -401,26 +401,26 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
   const apps = await prisma.monitoredApp.findMany();
   const appByProc = new Map(apps.map((a) => [a.processName.toUpperCase(), a]));
 
-  const activityRows = events
-    .filter((e) => e.clientEventId && e.startTime && e.endTime)
-    .map((e) => {
-      const proc = String(e.processName || '').toUpperCase();
-      const matched = appByProc.get(proc);
-      const start = new Date(e.startTime);
-      const end = new Date(e.endTime);
-      return {
-        deviceId: device.id,
-        employeeId: emp.id,
-        appId: matched?.id ?? null,
-        processName: e.processName || 'unknown',
-        windowTitle: AGENT_POLICY.collectWindowTitles ? (e.windowTitle ?? null) : null,
-        startTime: start,
-        endTime: end,
-        durationSec: e.durationSec ?? Math.max(0, Math.round((end - start) / 1000)),
-        isIdle: !!e.isIdle,
-        clientEventId: e.clientEventId,
-      };
-    });
+  // G6: validate each event; store the good ones, report the rest.
+  const activity = validateActivityEvents(events, { maxAgeDays: RETENTION_DAYS, maxBatch: Math.max(0, AGENT_POLICY.maxBatchSize - sessionEvents.length) });
+  if (activity.rejected.length) {
+    console.warn(`[ingest] device ${device.id}: rejected ${activity.rejected.length} of ${events.length} event(s): ${[...new Set(activity.rejected.map((r) => r.reason))].slice(0, 3).join('; ')}`);
+  }
+  const activityRows = activity.valid.map((e) => {
+    const matched = appByProc.get(e.processName.toUpperCase());
+    return {
+      deviceId: device.id,
+      employeeId: emp.id,
+      appId: matched?.id ?? null,
+      processName: e.processName,
+      windowTitle: AGENT_POLICY.collectWindowTitles ? e.windowTitle : null,
+      startTime: e.startTime,
+      endTime: e.endTime,
+      durationSec: e.durationSec,
+      isIdle: e.isIdle,
+      clientEventId: e.clientEventId,
+    };
+  });
 
   // C2: validate each session event on its own; bad ones are reported back,
   // never allowed to fail the batch.
@@ -454,6 +454,9 @@ router.post('/ingest', authenticateAgent, asyncHandler(async (req, res) => {
   res.json({
     acceptedEvents: act.count,
     acceptedSessionEvents: sess.count,
+    // G6: ids stored (or already stored: duplicates are fine) and ids refused with a reason.
+    accepted: activity.valid.map((e) => e.clientEventId),
+    rejected: activity.rejected.map(({ id, reason }) => ({ id, reason })),
     ...(session.rejected.length ? { rejectedSessionEvents: session.rejected } : {}),
   });
 }));
