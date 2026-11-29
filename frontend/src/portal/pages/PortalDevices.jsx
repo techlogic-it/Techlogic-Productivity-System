@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { HealthBadge, DeviceHealthDrawer } from '../components/DeviceHealth';
+import RecentInstalls from '../components/RecentInstalls';
 import portalApi from '../portalApi';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
 
@@ -141,6 +142,7 @@ export default function PortalDevices() {
 
       <p className="text-sm text-gray-500 mb-4">Every PC running the agent. Each device's activity is automatically attributed to the user logged into it. If the same person shows two devices running at once, retiring the stale one keeps the device count tidy (their hours are de-duplicated either way).</p>
 
+      <RecentInstalls orgId={isProvider ? companyId : undefined} />
       {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">{error}</div>}
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

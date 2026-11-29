@@ -529,6 +529,43 @@ router.get(
   }),
 );
 
+// F3: installer runs in the last 30 days, with whether the PC has reported since.
+router.get(
+  '/install-reports',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const orgId = req.portalUser.organisationId || req.query.organisationId || null;
+    if (!orgId) return res.json([]);
+    if (req.portalUser.organisationId && orgId !== req.portalUser.organisationId) return res.status(403).json({ error: 'Forbidden' });
+    const reports = await prisma.installReport.findMany({
+      where: { organisationId: orgId, createdAt: { gte: new Date(Date.now() - 30 * 86400_000) } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+    // Latest report per PC; is there data from that PC since?
+    const latest = new Map();
+    for (const r of reports) if (!latest.has(r.deviceName.toUpperCase())) latest.set(r.deviceName.toUpperCase(), r);
+    const devices = await prisma.monitoredDevice.findMany({
+      where: { organisationId: orgId, deviceName: { in: [...new Set(reports.map((r) => r.deviceName))], mode: 'insensitive' } },
+      select: { deviceName: true, lastSeenAt: true },
+    });
+    const seen = new Map();
+    for (const d of devices) {
+      const k = d.deviceName.toUpperCase();
+      if (d.lastSeenAt && (!seen.get(k) || d.lastSeenAt > seen.get(k))) seen.set(k, d.lastSeenAt);
+    }
+    res.json([...latest.values()].map((r) => {
+      const lastSeen = seen.get(r.deviceName.toUpperCase());
+      const reporting = !!lastSeen && lastSeen >= r.createdAt;
+      return {
+        id: r.id, deviceName: r.deviceName, userName: r.userName, result: r.result, errorCode: r.errorCode,
+        error: r.error, warnings: r.warnings, at: r.createdAt,
+        status: r.result === 'failed' ? 'Install failed' : reporting ? 'Installed and reporting' : 'Installed, waiting for first data',
+      };
+    }));
+  }),
+);
+
 // D5: one device's health and the last 30 days of history.
 router.get(
   '/devices/:id/health',

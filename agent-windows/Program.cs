@@ -111,7 +111,11 @@ internal static class Program
                     _ = Task.Run(async () => { await Task.Delay(at * 1000); agent.OnSessionSwitch(reason); });
             }
 #endif
-            if (!cfg.Once) agent.RecordStart();
+            if (!cfg.Once)
+            {
+                agent.RecordStart();
+                HealthFile.Write(cfg, state, "started"); // F3: the installer waits for this
+            }
 
             if (cfg.Once)
                 return RunOnce(cfg, state, id, policy, auth, agent);

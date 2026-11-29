@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
 import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
 
 import { authenticateAgent, authenticateAgentAllowDisabled, generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js';
@@ -126,6 +127,43 @@ const AGENT_DOWNLOAD_URL = process.env.AGENT_DOWNLOAD_URL || null;
 const AGENT_EXE_PATH =
   process.env.AGENT_EXE_PATH ||
   path.join(process.cwd(), '..', 'agent-windows', 'publish', 'ProductivityAgent.exe');
+
+// F3: SHA-256 of the agent download, checked by the installer. With a hosted
+// binary this is the .sha256 file the release pipeline (F2) publishes next to
+// it; locally it is computed from the exe on disk.
+router.get('/agent-download.sha256', (req, res) => {
+  if (process.env.AGENT_DOWNLOAD_SHA256) return res.type('text/plain').send(`${process.env.AGENT_DOWNLOAD_SHA256}  ProductivityAgent.exe\n`);
+  if (AGENT_DOWNLOAD_URL) return res.redirect(302, `${AGENT_DOWNLOAD_URL}.sha256`);
+  if (!fs.existsSync(AGENT_EXE_PATH)) return res.status(404).json({ error: 'Agent binary not available' });
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(AGENT_EXE_PATH)).digest('hex');
+  res.type('text/plain').send(`${hash}  ProductivityAgent.exe\n`);
+});
+
+// F3: the installer reports every run. Authenticated by the company's
+// enrolment key (the installer has nothing else). Shown on the Devices page.
+router.post('/install-report', asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const str = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null);
+  if (!b.enrollmentKey || !str(b.deviceName, 100)) return res.status(400).json({ error: 'enrollmentKey and deviceName are required' });
+  const key = await prisma.enrollmentKey.findUnique({ where: { keyHash: hashEnrollmentKey(String(b.enrollmentKey)) } });
+  if (!key || !key.isActive) return res.status(401).json({ error: 'Invalid or inactive enrollment key' });
+  const result = b.result === 'success' ? 'success' : 'failed';
+  await prisma.installReport.create({
+    data: {
+      organisationId: key.organisationId,
+      deviceName: str(b.deviceName, 100),
+      userName: str(b.userName, 100),
+      domain: str(b.domain, 100),
+      result,
+      errorCode: str(b.errorCode, 40),
+      error: str(b.error, 500),
+      warnings: str(b.warnings, 500),
+      installerVersion: str(b.installerVersion, 20),
+      ip: str(req.ip, 64),
+    },
+  });
+  res.status(201).json({ ok: true });
+}));
 
 router.get('/agent-download', (req, res) => {
   if (AGENT_DOWNLOAD_URL) return res.redirect(302, AGENT_DOWNLOAD_URL);

@@ -1,0 +1,172 @@
+// Per-company Windows installer (story F3). One .bat file that is also a
+// PowerShell script: the batch header starts Windows PowerShell on the file
+// itself, so the install logic gets proper error handling while staying a
+// single double-clickable file. It uses only built-in cmdlets (works under
+// PowerShell Constrained Language Mode) and never Windows Script Host, which
+// many application control policies block (see the note in orgs.js history).
+//
+// What it does, and reports to the server (POST /api/monitoring/install-report):
+//  1. refuses to run elevated as a different user than the one at the PC
+//     (HKCU and %LOCALAPPDATA% would belong to the wrong account)
+//  2. downloads the agent, verifies its SHA-256 (served next to the download)
+//     and its Authenticode signature
+//  3. installs to %LOCALAPPDATA%\TechlogicProductivity, sets the HKCU Run key
+//  4. starts the agent and waits up to 30 s for its health file; spots
+//     "blocked by application control" and crashes
+//  5. writes install.log and shows a clear success or failure message
+// Pass /quiet (RMM / Intune) to skip the final "press a key".
+
+export const INSTALLER_VERSION = 2;
+
+const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+
+export function buildInstallerBat({ serverUrl, key, exeUrl, shaUrl }) {
+  const ps = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Server = ${psQuote(serverUrl)}
+$Key = ${psQuote(key)}
+$ExeUrl = ${psQuote(exeUrl)}
+$ShaUrl = ${psQuote(shaUrl)}
+$InstallerVersion = '${INSTALLER_VERSION}'
+$Dir = Join-Path $env:LOCALAPPDATA 'TechlogicProductivity'
+$Exe = Join-Path $Dir 'ProductivityAgent.exe'
+$Tmp = Join-Path $Dir 'ProductivityAgent.download'
+$Health = Join-Path $Dir 'agent.health.json'
+$Log = Join-Path $Dir 'install.log'
+$Warnings = @()
+
+New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+
+function Write-Log($m) {
+  "$(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK') $m" | Add-Content -Path $Log
+  Write-Host $m
+}
+
+function Send-Report($result, $code, $detail) {
+  $body = @{ enrollmentKey = $Key; deviceName = $env:COMPUTERNAME; userName = $env:USERNAME; domain = $env:USERDOMAIN;
+             result = $result; errorCode = $code; error = $detail; warnings = ($Warnings -join '; '); installerVersion = $InstallerVersion } | ConvertTo-Json
+  try { Invoke-RestMethod -Method Post -Uri "$Server/api/monitoring/install-report" -ContentType 'application/json' -Body $body -TimeoutSec 20 | Out-Null }
+  catch { Write-Log "Could not send the install report to the server: $($_.Exception.Message)" }
+}
+
+function Stop-Install($code, $message) {
+  Write-Log "FAILED ($code): $message"
+  Send-Report 'failed' $code $message
+  Write-Host ''
+  Write-Host "Installation failed: $message" -ForegroundColor Red
+  Write-Host "Details are in $Log. Send that file to Techlogic support if you need help."
+  exit 1
+}
+
+Write-Log "Techlogic Productivity installer v$InstallerVersion for $env:USERDOMAIN\$env:USERNAME on $env:COMPUTERNAME"
+
+# 1. Elevated as someone else? Everything would install for the wrong account.
+$elevated = (whoami /groups) -match 'S-1-16-12288'
+if ($elevated) {
+  $console = $null
+  try { $console = (Get-CimInstance -ClassName Win32_ComputerSystem).UserName } catch { }
+  if ($console -and ($console -notlike "*\$env:USERNAME")) {
+    Stop-Install 'ELEVATED_OTHER_USER' "This installer was run as administrator under a different account ($env:USERNAME) from the person signed in ($console). Run it as the person who uses this PC, without 'Run as administrator'."
+  }
+  $Warnings += 'run elevated (same user)'
+}
+
+# 2. Download, then verify checksum and signature.
+$downloaded = $false
+try {
+  Invoke-WebRequest -Uri $ExeUrl -OutFile $Tmp -UseBasicParsing -TimeoutSec 300
+  $downloaded = $true
+  Write-Log 'Downloaded the agent.'
+} catch {
+  if (Test-Path $Exe) {
+    $Warnings += "download failed, kept the installed version: $($_.Exception.Message)"
+    Write-Log "WARNING: could not download the agent ($($_.Exception.Message)). Keeping the version already installed."
+  } else {
+    Stop-Install 'DOWNLOAD_FAILED' "Could not download the agent: $($_.Exception.Message). Check this PC can reach $Server."
+  }
+}
+
+if ($downloaded) {
+  $expected = $null
+  try { $expected = ((Invoke-WebRequest -Uri $ShaUrl -UseBasicParsing -TimeoutSec 30).Content -split '\s+')[0].Trim().ToLower() } catch { }
+  $actual = (Get-FileHash -Path $Tmp -Algorithm SHA256).Hash.ToLower()
+  if ($expected -and $expected.Length -eq 64) {
+    if ($expected -ne $actual) {
+      Remove-Item $Tmp -Force -ErrorAction SilentlyContinue
+      Stop-Install 'CHECKSUM_MISMATCH' 'The downloaded agent is damaged or has been tampered with (checksum does not match). Nothing was installed. Try again; if it repeats, contact support.'
+    }
+    Write-Log 'Checksum verified.'
+  } else {
+    $Warnings += 'no checksum published'
+    Write-Log 'WARNING: the server did not publish a checksum, so the download could not be verified.'
+  }
+  $sig = Get-AuthenticodeSignature -FilePath $Tmp
+  if ($sig.Status -eq 'Valid') { Write-Log "Signature valid: $($sig.SignerCertificate.Subject)" }
+  elseif ($sig.Status -eq 'NotSigned') { $Warnings += 'agent not signed'; Write-Log 'WARNING: the agent is not code-signed yet.' }
+  else {
+    Remove-Item $Tmp -Force -ErrorAction SilentlyContinue
+    Stop-Install 'BAD_SIGNATURE' "The downloaded agent has an invalid signature ($($sig.Status)). Nothing was installed."
+  }
+
+  Get-Process -Name ProductivityAgent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
+  try { Move-Item -Path $Tmp -Destination $Exe -Force }
+  catch { Stop-Install 'FILE_LOCKED' "Could not replace the agent file: $($_.Exception.Message). Sign out and back in, then run the installer again." }
+}
+
+# 3. Autostart at sign-in (per user, no admin).
+Remove-Item -Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\TechlogicProductivity.vbs') -Force -ErrorAction SilentlyContinue
+Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TechlogicProductivity' -Value ('"' + $Exe + '" --server ' + $Server + ' --key ' + $Key)
+
+# 4. Start it and wait for its health file.
+$started = Get-Date
+$proc = $null
+try {
+  $proc = Start-Process -FilePath $Exe -ArgumentList @('--server', $Server, '--key', $Key) -PassThru
+} catch {
+  $msg = $_.Exception.Message
+  if ($msg -match 'application control|blocked by|group policy|1260|800711C7|4551') {
+    Stop-Install 'BLOCKED_BY_POLICY' "Blocked by your organisation's application control policy. Ask your IT team to allow ProductivityAgent.exe (publisher Techlogic) in AppLocker / WDAC."
+  }
+  Stop-Install 'START_FAILED' "The agent could not start: $msg"
+}
+
+$ok = $false
+for ($i = 0; $i -lt 30; $i++) {
+  Start-Sleep -Seconds 1
+  if ((Test-Path $Health) -and ((Get-Item $Health).LastWriteTime -ge $started.AddSeconds(-2))) { $ok = $true; break }
+  if ($proc.HasExited) { break }
+}
+if (-not $ok) {
+  if ($proc.HasExited) {
+    $code = $proc.ExitCode
+    if ($code -eq 0 -and (Get-Process -Name ProductivityAgent -ErrorAction SilentlyContinue)) { $ok = $true }  # another copy was already running
+    else { Stop-Install 'AGENT_EXITED' "The agent started but stopped straight away (exit code $code). Its log is in $Dir\logs." }
+  } else {
+    Stop-Install 'NO_HEALTH' "The agent did not confirm it is running within 30 seconds. It may be blocked by security software. Its log is in $Dir\logs."
+  }
+}
+
+Send-Report 'success' $null $null
+Write-Log 'Installed and running.'
+Write-Host ''
+Write-Host 'Techlogic Productivity is installed and running. This PC will appear in the portal within a few minutes.' -ForegroundColor Green
+exit 0
+`;
+
+  const header = [
+    '<# : Techlogic Productivity System - agent installer (batch + PowerShell in one file)',
+    '@echo off',
+    'setlocal',
+    'set "TPS_INSTALLER=%~f0"',
+    'set "TPS_QUIET="',
+    'if /i "%~1"=="/quiet" set "TPS_QUIET=1"',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression (Get-Content -LiteralPath $env:TPS_INSTALLER -Raw)"',
+    'set "TPS_RC=%ERRORLEVEL%"',
+    'if not defined TPS_QUIET pause',
+    'exit /b %TPS_RC%',
+    '#>',
+  ];
+  return [...header, ...ps.split('\n')].join('\r\n') + '\r\n';
+}

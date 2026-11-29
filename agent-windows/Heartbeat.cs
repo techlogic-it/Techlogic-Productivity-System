@@ -63,6 +63,7 @@ internal sealed class Heartbeat
                 return;
             }
             if (_failures > 0) AgentLog.Info(LogCode.Heartbeat, $"heartbeat recovered after {_failures} failure(s)");
+            HealthFile.Write(_cfg, _state, "heartbeat");
             _failures = 0;
 
             using var doc = JsonDocument.Parse(text);
@@ -88,5 +89,30 @@ internal sealed class Heartbeat
             if (ex is not null) AgentLog.Warn(LogCode.For(ex, LogCode.Heartbeat), $"heartbeat failed ({_failures} in a row)", ex);
             else AgentLog.Warn(LogCode.Heartbeat, $"heartbeat failed: {what} ({_failures} in a row)");
         }
+    }
+}
+
+// F3: a small file next to the state file that says the agent is running.
+// The installer waits for it to confirm the agent really started (not
+// blocked by policy, not crashed).
+internal static class HealthFile
+{
+    public static void Write(Config cfg, AgentState state, string reason)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(cfg.StatePath)) ?? ".";
+            var json = JsonSerializer.Serialize(new
+            {
+                version = AgentInfo.Version,
+                pid = Environment.ProcessId,
+                startedAt = AgentHealth.StartedAt.ToString("O"),
+                writtenAt = DateTime.UtcNow.ToString("O"),
+                reason,
+                enrolled = !string.IsNullOrEmpty(state.AgentToken),
+            });
+            File.WriteAllText(Path.Combine(dir, "agent.health.json"), json);
+        }
+        catch (Exception ex) { AgentLog.Debug(LogCode.State, $"could not write the health file: {AgentLog.Describe(ex)}"); }
     }
 }
