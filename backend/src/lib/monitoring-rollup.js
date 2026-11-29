@@ -1,6 +1,7 @@
 import prisma from '../prisma.js';
 import { claim as claimDirty, release as releaseDirty } from './rollup-queue.js';
-import { gapPeriods, subtractCovered, officeGapSecondsByDate } from './data-gaps.js';
+import { gapPeriods, subtractCovered, officeGapSecondsByDate, localMidnightUtc } from './data-gaps.js';
+import { attendanceForDay, clipIdleToPresence } from './attendance.js';
 
 // Normalise a date string ("2026-05-25") or Date to UTC midnight of that day.
 // Matches the dateOnly() convention used in routes/daily-reports.js.
@@ -494,7 +495,9 @@ async function rollupEvents(events, onlyKeys = null) {
 
   // Resolve each employee's tenant once: drives both the per-org office-hours
   // split below and the denormalised columns on each summary row.
-  const employeeIds = [...new Set(events.map((e) => e.employeeId))];
+  // C3: dirty days with only session events (no activity) still get a row.
+  const keyEmployees = onlyKeys ? [...onlyKeys].map((k) => k.split('|')[0]) : [];
+  const employeeIds = [...new Set([...events.map((e) => e.employeeId), ...keyEmployees])];
   const employees = await prisma.monitoredEmployee.findMany({
     where: { id: { in: employeeIds } },
     select: { id: true, customerId: true, organisationId: true, groupId: true, primaryDeviceId: true },
@@ -574,6 +577,18 @@ async function rollupEvents(events, onlyKeys = null) {
     }
   }
 
+  // C3: session events for these people, for attendance figures. Days that
+  // were dirtied only by session events get an (activity-free) group.
+  const sessionsByEmp = await loadSessionEvents(groups, onlyKeys, employeeIds);
+  if (onlyKeys) {
+    for (const key of onlyKeys) {
+      if (groups.has(key)) continue;
+      const [employeeId, iso] = key.split('|');
+      if (!sessionsByEmp.get(employeeId)?.length) continue;
+      groups.set(key, { employeeId, summaryDate: new Date(iso), raw: [] });
+    }
+  }
+
   // G12: office-hours seconds per employee-day where the agent was not
   // reporting (SILENT, NEVER_REPORTED, NOT_MONITORED), minus time covered by
   // uploaded activity. Uses the person's primary device, else the device of
@@ -586,7 +601,12 @@ async function rollupEvents(events, onlyKeys = null) {
   for (const g of groups.values()) {
     const meta = metaByEmp.get(g.employeeId);
     const merged = mergedFor(meta?.organisationId);
-    const agg = aggregateEmployeeDay(g.raw, cfgForEmp(g.employeeId), merged);
+    // C3: attendance for the local day; idle time while locked or asleep is dropped.
+    const tz = cfgForEmp(g.employeeId).timezone || 'Europe/London';
+    const date = g.summaryDate.toISOString().slice(0, 10);
+    const next = new Date(g.summaryDate); next.setUTCDate(next.getUTCDate() + 1);
+    const att = attendanceForDay(sessionsByEmp.get(g.employeeId) || [], g.raw, { dayStartMs: localMidnightUtc(date, tz), dayEndMs: localMidnightUtc(next.toISOString().slice(0, 10), tz) });
+    const agg = aggregateEmployeeDay(clipIdleToPresence(g.raw, att.away), cfgForEmp(g.employeeId), merged);
     const topApps = [...agg.appSec.values()].sort((a, b) => b.sec - a.sec).slice(0, 5);
     const fields = {
       customerId: meta?.customerId ?? null,
@@ -597,6 +617,8 @@ async function rollupEvents(events, onlyKeys = null) {
       overtimeSec: agg.overtimeSec, overtimeProductiveSec: agg.overtimeProductiveSec,
       byCategory: agg.byCategory, topApps,
       noDataSec: noDataSecFor(g, meta, healthByDevice, cfgForEmp(g.employeeId)),
+      firstSignInAt: att.firstSignInAt, signInEstimated: att.signInEstimated, lastSignOutAt: att.lastSignOutAt,
+      lockedSec: att.lockedSec, signInCount: att.signInCount, lastSessionEvent: att.lastSessionEvent,
     };
     await prisma.activitySummary.upsert({
       where: { employeeId_summaryDate: { employeeId: g.employeeId, summaryDate: g.summaryDate } },
@@ -607,6 +629,31 @@ async function rollupEvents(events, onlyKeys = null) {
   }
 
   return { eventsProcessed: events.length, summariesUpserted };
+}
+
+// C3: session events per employee over the span of the days being rolled up
+// (2-day margin each side covers any timezone), plus each person's last event
+// before that span so a day that starts locked is known.
+async function loadSessionEvents(groups, onlyKeys, employeeIds) {
+  const byEmp = new Map();
+  const times = [...groups.values()].map((g) => g.summaryDate.getTime());
+  if (onlyKeys) for (const k of onlyKeys) times.push(new Date(k.split('|')[1]).getTime());
+  if (!times.length || !employeeIds.length) return byEmp;
+  const from = new Date(Math.min(...times) - 2 * 86400_000);
+  const to = new Date(Math.max(...times) + 3 * 86400_000);
+  try {
+    const [inside, before] = await Promise.all([
+      prisma.sessionEvent.findMany({ where: { employeeId: { in: employeeIds }, occurredAt: { gte: from, lt: to } }, select: { employeeId: true, type: true, occurredAt: true } }),
+      prisma.sessionEvent.findMany({ where: { employeeId: { in: employeeIds }, occurredAt: { lt: from, gte: new Date(from.getTime() - 7 * 86400_000) } }, orderBy: { occurredAt: 'desc' }, distinct: ['employeeId'], select: { employeeId: true, type: true, occurredAt: true } }),
+    ]);
+    for (const e of [...before, ...inside]) {
+      if (!byEmp.has(e.employeeId)) byEmp.set(e.employeeId, []);
+      byEmp.get(e.employeeId).push(e);
+    }
+  } catch (e) {
+    console.error(`[rollup] could not load session events: ${e.message}`);
+  }
+  return byEmp;
 }
 
 // G12: monitor transitions for the devices behind `groups`, over the span of

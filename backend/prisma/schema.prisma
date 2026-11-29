@@ -741,7 +741,14 @@ model ActivitySummary {
   // G12: office-hours seconds when the agent was not reporting (SILENT,
   // NEVER_REPORTED, NOT_MONITORED). Never part of productivity; drives coverage.
   noDataSec             Int               @default(0)
-  byCategory            Json? // { PRODUCTIVE: 1234, SOCIAL: 56, ... }
+  // C3: attendance from session events, in the company's local day.
+  firstSignInAt         DateTime? // first LOGIN; else first activity (signInEstimated)
+  signInEstimated       Boolean           @default(false)
+  lastSignOutAt         DateTime? // last LOGOUT or SHUTDOWN
+  lockedSec             Int               @default(0) // away while signed in (locked or asleep)
+  signInCount           Int               @default(0)
+  lastSessionEvent      String?
+  byCategory           Json? // { PRODUCTIVE: 1234, SOCIAL: 56, ... }
   topApps               Json? // [{ processName, displayName, sec }]
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
