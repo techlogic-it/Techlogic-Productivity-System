@@ -71,6 +71,7 @@ export function agentAuth({ allowDisabled = false, findDevice = findDeviceByToke
       if (code) return refuse(res, code);
 
       req.device = device;
+      req.agentTokenHash = hashAgentToken(token); // F10: which agent (user) is calling
       next();
     } catch (err) {
       next(err);

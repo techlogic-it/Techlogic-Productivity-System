@@ -190,7 +190,12 @@ internal static class Program
             var cfg = Config.Load(args);
             var state = AgentState.Load(cfg.StatePath);
             if (string.IsNullOrEmpty(state.AgentToken)) { AgentLog.Info(LogCode.Enroll, "retire: not enrolled, nothing to retire"); return 0; }
-            using var req = new HttpRequestMessage(HttpMethod.Post, $"{cfg.ServerUrl}/api/monitoring/retire");
+            // F10: say which Windows user is uninstalling, so other users of a
+            // shared PC stay monitored.
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{cfg.ServerUrl}/api/monitoring/retire")
+            {
+                Content = Json(JsonSerializer.Serialize(new { localAccountKey = Identity.Get().LocalAccountKey })),
+            };
             req.Headers.Add("Authorization", $"Bearer {state.AgentToken}");
             using var res = AgentHttp.SendAsync(req).GetAwaiter().GetResult();
             AgentLog.Info(LogCode.Enroll, $"retire: server answered HTTP {(int)res.StatusCode}");

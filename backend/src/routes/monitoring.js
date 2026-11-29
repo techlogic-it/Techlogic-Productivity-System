@@ -599,13 +599,33 @@ router.post('/screenshot', express.json({ limit: '6mb' }), authenticateAgent, rl
 // the user(s) primarily on it are deactivated (freeing their licence seat).
 router.post('/retire', authenticateAgent, asyncHandler(async (req, res) => {
   const device = req.device;
+  const localKey = typeof req.body?.localAccountKey === 'string' ? req.body.localAccountKey : null;
+  // F10: on a PC shared by several Windows users, one user's uninstall must
+  // only remove that user: deactivate their record (UNINSTALLED, so a
+  // reinstall brings them back, G1), revoke their agent's token, and disable
+  // the device only when no other user's agent is left on it.
+  if (localKey) {
+    await prisma.monitoredEmployee.updateMany({
+      where: { organisationId: device.organisationId, localAccountKey: localKey, isActive: true },
+      data: deactivationData(DEACTIVATION.UNINSTALLED),
+    });
+    if (device.agentTokenHash === req.agentTokenHash) {
+      await prisma.monitoredDevice.update({ where: { id: device.id }, data: { agentTokenHash: null } });
+    } else {
+      await prisma.monitoredDeviceToken.deleteMany({ where: { deviceId: device.id, tokenHash: req.agentTokenHash } });
+    }
+    const fresh = await prisma.monitoredDevice.findUnique({ where: { id: device.id }, select: { agentTokenHash: true, _count: { select: { tokens: true } } } });
+    const othersLeft = !!fresh?.agentTokenHash || (fresh?._count.tokens ?? 0) > 0;
+    if (!othersLeft) await prisma.monitoredDevice.update({ where: { id: device.id }, data: { status: 'DISABLED', disabledReason: 'UNINSTALLED' } });
+    return res.json({ ok: true, deviceDisabled: !othersLeft });
+  }
+  // Older uninstallers send no account: retire the whole device as before.
   await prisma.monitoredDevice.update({ where: { id: device.id }, data: { status: 'DISABLED', disabledReason: 'UNINSTALLED' } });
-  // UNINSTALLED (G1): they are reactivated automatically if the agent is reinstalled.
   await prisma.monitoredEmployee.updateMany({
     where: { primaryDeviceId: device.id, isActive: true },
     data: deactivationData(DEACTIVATION.UNINSTALLED),
   });
-  res.json({ ok: true });
+  res.json({ ok: true, deviceDisabled: true });
 }));
 
 export default router;
