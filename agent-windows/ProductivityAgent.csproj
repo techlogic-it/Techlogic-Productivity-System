@@ -26,4 +26,9 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Unit tests (agent-windows-tests, story F2) can reach internal classes. -->
+    <InternalsVisibleTo Include="ProductivityAgent.Tests" />
+  </ItemGroup>
+
 </Project>

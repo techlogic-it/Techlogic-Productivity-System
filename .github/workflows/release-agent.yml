@@ -1,12 +1,29 @@
-name: Build & release Windows agent
+name: Build, test & release Windows agent
 
-# Push a version tag (e.g. v0.2.0) to build the agent and publish a GitHub release
-# with ProductivityAgent.exe attached. The backend's AGENT_DOWNLOAD_URL points at
-# .../releases/latest/download/ProductivityAgent.exe, so it always serves the newest.
+# Story F2. Push a tag `agent-vX.Y.Z` (legacy `vX.Y.Z` still works) and this
+# builds, tests, signs (F1, when configured), checksums and publishes a GitHub
+# release with ProductivityAgent.exe and ProductivityAgent.exe.sha256, then
+# registers the release with the server (F5, when configured). No manual steps.
+# A failing unit test or a tag that does not match AgentInfo.Version stops it.
+#
+# Pull requests and manual runs build and test only (no release).
+#
+# Optional secrets:
+#   F1 signing (Azure Trusted Signing): AZURE_TENANT_ID, AZURE_CLIENT_ID,
+#     AZURE_CLIENT_SECRET, TRUSTED_SIGNING_ENDPOINT, TRUSTED_SIGNING_ACCOUNT,
+#     TRUSTED_SIGNING_PROFILE. Without them the release is published unsigned
+#     and says so in its notes.
+#   F5 registration: RELEASE_REGISTER_URL, RELEASE_REGISTER_TOKEN.
 on:
   push:
     tags:
+      - 'agent-v*'
       - 'v*'
+  pull_request:
+    paths:
+      - 'agent-windows/**'
+      - 'agent-windows-tests/**'
+      - '.github/workflows/release-agent.yml'
   workflow_dispatch: {}
 
 permissions:
@@ -15,6 +32,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') }}
+      HAS_SIGNING: ${{ secrets.TRUSTED_SIGNING_ACCOUNT != '' }}
+      HAS_REGISTER: ${{ secrets.RELEASE_REGISTER_URL != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,11 +43,93 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Publish agent (win-x64, self-contained single file)
-        run: dotnet publish agent-windows/ProductivityAgent.csproj -c Release -r win-x64 -o publish
+      - name: Unit tests (a failure blocks the release)
+        run: dotnet test agent-windows-tests -c Release --nologo
 
-      - name: Publish GitHub release with the exe
+      - name: Check the tag matches the agent version
+        if: env.IS_RELEASE == 'true'
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $tagVersion = $tag -replace '^(agent-)?v', ''
+          $code = Get-Content agent-windows/AgentLog.cs -Raw
+          if ($code -notmatch 'Version = "win-([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'AgentInfo.Version not found' }
+          $codeVersion = $Matches[1]
+          if ($tagVersion -ne $codeVersion) { throw "Tag $tag does not match AgentInfo.Version win-$codeVersion. Bump the version in AgentLog.cs or fix the tag." }
+          "VERSION=$codeVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish agent (win-x64, self-contained single file)
+        run: dotnet publish agent-windows/ProductivityAgent.csproj -c Release -r win-x64 -o publish --nologo
+
+      - name: Sign (Azure Trusted Signing, F1)
+        id: sign
+        if: env.IS_RELEASE == 'true' && env.HAS_SIGNING == 'true'
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files-folder: publish
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify signature
+        if: steps.sign.outcome == 'success'
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature publish/ProductivityAgent.exe
+          "Signature: $($sig.Status) by $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "Signature is $($sig.Status)" }
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash publish/ProductivityAgent.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  ProductivityAgent.exe" | Out-File -FilePath publish/ProductivityAgent.exe.sha256 -Encoding ascii -NoNewline
+          "SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SHA-256: $hash"
+
+      - name: Upload build artifact (PRs and manual runs)
+        if: env.IS_RELEASE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProductivityAgent
+          path: publish/ProductivityAgent.exe*
+
+      - name: Release notes
+        if: env.IS_RELEASE == 'true'
+        shell: pwsh
+        run: |
+          $signed = if ('${{ steps.sign.outcome }}' -eq 'success') { 'Signed by Techlogic (Azure Trusted Signing).' } else { '**Unsigned build**: code signing (F1) is not configured yet.' }
+          @"
+          Agent win-$env:VERSION
+
+          $signed
+
+          SHA-256 (ProductivityAgent.exe): ``$env:SHA256``
+          "@ | Out-File -FilePath release-notes.md -Encoding utf8
+
+      - name: Publish GitHub release
+        if: env.IS_RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: publish/ProductivityAgent.exe
+          files: |
+            publish/ProductivityAgent.exe
+            publish/ProductivityAgent.exe.sha256
+          body_path: release-notes.md
           generate_release_notes: true
+
+      - name: Register release with the server (F5)
+        if: env.IS_RELEASE == 'true' && env.HAS_REGISTER == 'true'
+        env:
+          RELEASE_REGISTER_URL: ${{ secrets.RELEASE_REGISTER_URL }}
+          RELEASE_REGISTER_TOKEN: ${{ secrets.RELEASE_REGISTER_TOKEN }}
+        shell: pwsh
+        run: |
+          $body = @{ version = "win-$env:VERSION"; sha256 = $env:SHA256; url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/ProductivityAgent.exe"; signed = ('${{ steps.sign.outcome }}' -eq 'success') } | ConvertTo-Json
+          Invoke-RestMethod -Method Post -Uri $env:RELEASE_REGISTER_URL -Headers @{ Authorization = "Bearer $env:RELEASE_REGISTER_TOKEN" } -ContentType 'application/json' -Body $body
