@@ -470,7 +470,7 @@ router.get(
       },
     });
     const out = devices.map((d) => {
-      const { employees, owner, ...rest } = d;
+      const { employees, owner, agentTokenHash, ...rest } = d; // never send token material to the browser
       const users = employees.map((e) => ({ id: e.id, name: e.displayName || e.upn || 'Unnamed', isActive: e.isActive }));
       return { ...rest, users, primaryEmployee: employees[0] || null, owner: owner ? { id: owner.id, name: owner.displayName || owner.upn || 'Unnamed' } : null };
     });
@@ -1040,8 +1040,17 @@ router.patch(
     // drops out of the active-device count.
     if (data.isActive === false && target.primaryDeviceId) {
       await prisma.monitoredDevice.updateMany({
-        where: { id: target.primaryDeviceId, ...deviceWhere(req.portalUser) },
-        data: { status: 'DISABLED' },
+        where: { id: target.primaryDeviceId, status: 'ACTIVE', ...deviceWhere(req.portalUser) },
+        data: { status: 'DISABLED', disabledReason: 'PERSON_REMOVED' },
+      });
+    }
+    // G5: re-enabling the person restores the device their removal disabled
+    // (not one an admin retired on purpose or that was uninstalled). The agent
+    // notices within 15 minutes (A2) and resumes.
+    if (data.isActive === true && target.primaryDeviceId) {
+      await prisma.monitoredDevice.updateMany({
+        where: { id: target.primaryDeviceId, status: 'DISABLED', disabledReason: 'PERSON_REMOVED', ...deviceWhere(req.portalUser) },
+        data: { status: 'ACTIVE', disabledReason: null },
       });
     }
     if (data.isActive === true) await resolveNotMonitored(employee.organisationId, employee.localAccountKey);
@@ -1091,9 +1100,13 @@ router.patch(
     });
     if (!target) return res.status(404).json({ error: 'Device not found in your scope' });
 
-    const { status, rotateToken, deviceName, ownerEmployeeId } = req.body || {};
+    const { status, rotateToken, forceReenrol, deviceName, ownerEmployeeId } = req.body || {};
     const data = {};
-    if (status) data.status = status;
+    if (status) {
+      if (!['ACTIVE', 'DISABLED', 'RETIRED'].includes(status)) return res.status(400).json({ error: 'Invalid status' });
+      data.status = status;
+      data.disabledReason = status === 'ACTIVE' ? null : 'BY_ADMIN';
+    }
     if (typeof deviceName === 'string' && deviceName.trim()) data.deviceName = deviceName.trim();
     // Assign (or clear) the device's owner — must be an employee in the same company.
     if (ownerEmployeeId !== undefined) {
@@ -1105,13 +1118,19 @@ router.patch(
         data.ownerEmployeeId = emp.id;
       }
     }
-    let newToken;
-    if (rotateToken) {
-      newToken = generateAgentToken();
-      data.agentTokenHash = hashAgentToken(newToken);
+    // G5 "Force re-enrol" (replaces "Rotate token", whose new token could never
+    // reach the agent): clear the token; the agent gets 401 token_invalid,
+    // re-enrols with its key onto this same record (A2) within ~2 minutes.
+    // No token is ever returned to the browser. `rotateToken` is accepted as
+    // an alias for older clients.
+    if (forceReenrol || rotateToken) {
+      data.agentTokenHash = null;
+      data.reenrolRequestedAt = new Date();
     }
-    const device = await prisma.monitoredDevice.update({ where: { id: target.id }, data });
-    res.json({ device, ...(newToken ? { agentToken: newToken } : {}) });
+    const updated = await prisma.monitoredDevice.update({ where: { id: target.id }, data });
+    const { agentTokenHash, ...device } = updated;
+    if (forceReenrol || rotateToken) await logAccess(req.portalUser, 'FORCE_REENROL', { meta: { deviceId: target.id } });
+    res.json({ device });
   }),
 );
 

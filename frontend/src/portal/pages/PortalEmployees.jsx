@@ -83,7 +83,14 @@ export default function PortalEmployees() {
 
   // Remove frees a licence seat (their PC stops being monitored); restore takes one.
   const setActive = async (e, isActive) => {
-    if (!isActive && !window.confirm(`Remove "${e.displayName || e.localAccountKey}" from monitoring? This drops their device from the system, frees a licence seat, and stops monitoring that PC.`)) return;
+    if (!isActive && !window.confirm([
+      `Remove "${e.displayName || e.localAccountKey}" from monitoring?`,
+      '',
+      '- Frees their licence seat and stops recording them.',
+      '- Their main PC is paused too; its agent checks back every 15 minutes.',
+      '- Restore later to monitor them again: their PC resumes automatically.',
+      '- If their agent keeps sending, they show as "Removed, agent still sending".',
+    ].join('\n'))) return;
     try {
       await portalApi.patch(`/monitoring/employees/${e.id}`, { isActive });
       load();

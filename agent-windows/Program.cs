@@ -329,6 +329,9 @@ internal static class Program
             enrollmentKey = cfg.EnrollmentKey,
             deviceName = id.DeviceName,
             agentVersion = AgentInfo.Version,
+            // G5: after "Force re-enrol" the server gives this record back
+            // instead of creating a new device. Ignored otherwise.
+            previousDeviceId = state.DeviceId,
         });
         HttpResponseMessage response;
         try

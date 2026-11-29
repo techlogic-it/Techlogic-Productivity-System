@@ -42,7 +42,7 @@ const AGENT_POLICY = {
 // to â€” no Microsoft Entra anywhere. The legacy global `enrollmentSecret` path is
 // kept for the internal Scenario-B build (organisation stays null).
 router.post('/enroll', asyncHandler(async (req, res) => {
-  const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion } =
+  const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion, previousDeviceId } =
     req.body || {};
 
   if (!deviceName) {
@@ -77,11 +77,29 @@ router.post('/enroll', asyncHandler(async (req, res) => {
     ? await prisma.monitoredDevice.findUnique({ where: { entraDeviceId } })
     : null;
 
+  // G5 "Force re-enrol": the admin cleared this device's token; the agent
+  // re-enrols with its key and names its old record, which it gets back (same
+  // history, owner and people). Only for a record in the same company that is
+  // waiting for exactly this, so a key holder cannot take over a live device.
+  const forced = !existing && previousDeviceId && organisationId
+    ? await prisma.monitoredDevice.findFirst({
+        where: { id: String(previousDeviceId), organisationId, agentTokenHash: null, reenrolRequestedAt: { not: null } },
+      })
+    : null;
+  if (forced) {
+    const device = await prisma.monitoredDevice.update({
+      where: { id: forced.id },
+      data: { deviceName, agentVersion, agentTokenHash: tokenHash, reenrolRequestedAt: null },
+    });
+    console.info(`[monitoring] device ${device.id} re-enrolled after Force re-enrol`);
+    return res.status(201).json({ deviceId: device.id, agentToken: token, policy: await policyForDevice(device) });
+  }
+
   const device = existing
     ? await prisma.monitoredDevice.update({
         where: { id: existing.id },
         data: {
-          deviceName, azureTenantId, agentVersion, agentTokenHash: tokenHash, status: 'ACTIVE',
+          deviceName, azureTenantId, agentVersion, agentTokenHash: tokenHash, status: 'ACTIVE', disabledReason: null,
           ...(organisationId ? { organisationId, defaultGroupId } : {}),
         },
       })
@@ -428,7 +446,7 @@ router.post('/screenshot', authenticateAgent, asyncHandler(async (req, res) => {
 // the user(s) primarily on it are deactivated (freeing their licence seat).
 router.post('/retire', authenticateAgent, asyncHandler(async (req, res) => {
   const device = req.device;
-  await prisma.monitoredDevice.update({ where: { id: device.id }, data: { status: 'DISABLED' } });
+  await prisma.monitoredDevice.update({ where: { id: device.id }, data: { status: 'DISABLED', disabledReason: 'UNINSTALLED' } });
   // UNINSTALLED (G1): they are reactivated automatically if the agent is reinstalled.
   await prisma.monitoredEmployee.updateMany({
     where: { primaryDeviceId: device.id, isActive: true },
