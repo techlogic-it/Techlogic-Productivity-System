@@ -37,6 +37,9 @@ model Organisation {
   contactName  String? // key person
   contactEmail String?
   contactPhone String?
+  // E4: Techlogic account owner for this company (seat alerts); falls back to
+  // TECHLOGIC_ACCOUNTS_EMAIL.
+  accountOwnerEmail String?
   // Licensing: max ACTIVE monitored users (seats). null = unlimited. Provider-set.
   seatLimit    Int?
   // Billing (provider-set). Monthly £ per seat → revenue = pricePerSeat × seatLimit.
@@ -316,9 +319,22 @@ model AlertRule {
   enabled         Boolean  @default(true)
   threshold       Json? // e.g. { "thresholdMinutes": 120 }
   extraRecipients String? // comma-separated extra addresses
+  // E4: portal roles that get this rule, comma-separated (ORG_ADMIN, MANAGER,
+  // GROUP_ADMIN = department manager, own department only). null = default.
+  roles           String?
   updatedAt       DateTime @updatedAt
 
   @@unique([organisationId, type])
+}
+
+// E4: a portal user opted out of one non-critical alert rule.
+model NotificationOptOut {
+  id           String   @id @default(uuid())
+  portalUserId String
+  type         String
+  createdAt    DateTime @default(now())
+
+  @@unique([portalUserId, type])
 }
 
 // One problem (E2, E3). One open alert per company/device/type.

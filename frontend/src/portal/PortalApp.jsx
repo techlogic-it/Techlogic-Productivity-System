@@ -10,6 +10,7 @@ import PortalAdmin from './pages/PortalAdmin';
 import PortalSettings from './pages/PortalSettings';
 import PortalProviderUsers from './pages/PortalProviderUsers';
 import PortalEmailLog from './pages/PortalEmailLog';
+import PortalNotifications from './pages/PortalNotifications';
 import PortalReports from './pages/PortalReports';
 import PortalHeatmap from './pages/PortalHeatmap';
 import PortalExecutive from './pages/PortalExecutive';
@@ -84,6 +85,10 @@ function Shell() {
       <Route
         path="/portal/email-log"
         element={<RequireAuth minRole="PROVIDER_VIEWER"><PortalLayout><PortalEmailLog /></PortalLayout></RequireAuth>}
+      />
+      <Route
+        path="/portal/notifications"
+        element={<RequireAuth minRole="GROUP_ADMIN"><PortalLayout><PortalNotifications /></PortalLayout></RequireAuth>}
       />
       <Route path="/portal/*" element={<Navigate to="/portal" replace />} />
     </Routes>

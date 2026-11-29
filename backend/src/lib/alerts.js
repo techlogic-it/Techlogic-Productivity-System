@@ -13,6 +13,7 @@ import { renderAlert } from './alert-templates.js';
 import { getMonitoringSettings } from './monitoring-rollup.js';
 import { isSnoozed as snoozeCheck } from './snooze.js';
 import { coverageOverview } from './coverage.js';
+import { parseRoles, defaultRoles, pickUserRecipients, CRITICAL_TYPES, unsubscribeUrl } from './notification-prefs.js';
 
 export const DEFAULT_RULES = Object.freeze({
   AGENT_SILENT: { recipients: ['admins', 'support'], timing: 'immediate', renotifyHours: 4 },
@@ -39,12 +40,14 @@ const RESOLVING_STATES = new Set(['HEALTHY', 'OFFLINE_EXPECTED', 'DISABLED', 'RE
 export function mergeRule(type, row) {
   const base = DEFAULT_RULES[type];
   if (!base) return null;
-  if (!row || base.locked) return { type, enabled: true, ...base, extraRecipients: [] };
+  if (!row || base.locked) return { type, enabled: true, ...base, roles: defaultRoles(base), extraRecipients: [] };
+  const roles = row.roles != null && row.roles !== '' ? parseRoles(row.roles) : defaultRoles(base); // E4
   return {
     type,
     ...base,
     enabled: row.enabled,
     ...(row.threshold && typeof row.threshold === 'object' ? row.threshold : {}),
+    roles,
     extraRecipients: String(row.extraRecipients || '').split(',').map((s) => s.trim()).filter(Boolean),
   };
 }
@@ -56,25 +59,63 @@ export async function rulesFor(organisationId) {
 }
 
 // Who gets an email for a rule. Pure: inputs are already loaded.
-export function resolveRecipients(rule, { admins = [], env = process.env } = {}) {
+// admins: emails of the company users picked for this alert (E4: by role,
+// department and opt-out). support: PROVIDER_ALERT_EMAIL (E4), else the
+// older TECHLOGIC_SUPPORT_EMAIL. account_owner: the company's own account
+// owner, else TECHLOGIC_ACCOUNTS_EMAIL.
+export function resolveRecipients(rule, { admins = [], accountOwner = null, env = process.env } = {}) {
   const out = [];
+  const support = env.PROVIDER_ALERT_EMAIL || env.TECHLOGIC_SUPPORT_EMAIL;
   for (const r of rule.recipients) {
     if (r === 'admins') out.push(...admins);
-    if (r === 'support' && env.TECHLOGIC_SUPPORT_EMAIL) out.push(env.TECHLOGIC_SUPPORT_EMAIL);
-    if (r === 'account_owner' && env.TECHLOGIC_ACCOUNTS_EMAIL) out.push(env.TECHLOGIC_ACCOUNTS_EMAIL);
+    if (r === 'support' && support) out.push(support);
+    if (r === 'account_owner' && (accountOwner || env.TECHLOGIC_ACCOUNTS_EMAIL)) out.push(accountOwner || env.TECHLOGIC_ACCOUNTS_EMAIL);
     if (r === 'oncall' && (env.TECHLOGIC_ONCALL_EMAIL || env.TECHLOGIC_SUPPORT_EMAIL)) out.push(env.TECHLOGIC_ONCALL_EMAIL || env.TECHLOGIC_SUPPORT_EMAIL);
   }
   out.push(...(rule.extraRecipients || []));
   return [...new Set(out.map((s) => s.trim().toLowerCase()).filter(Boolean))];
 }
 
-async function adminEmails(organisationId) {
-  if (!organisationId) return [];
-  const rows = await prisma.portalUser.findMany({
-    where: { organisationId, role: 'ORG_ADMIN', isActive: true },
-    select: { email: true },
+// E4: the company users who should get this alert, with their ids (for the
+// per-user unsubscribe link).
+export async function alertUserRecipients(alert, rule) {
+  if (!alert.organisationId || !rule?.roles?.length) return [];
+  const users = await prisma.portalUser.findMany({
+    where: { organisationId: alert.organisationId, role: { in: rule.roles }, isActive: true },
+    select: { id: true, email: true, role: true, groupId: true },
   });
-  return rows.map((r) => r.email).filter(Boolean);
+  if (!users.length) return [];
+  const [optOuts, alertGroupId] = await Promise.all([
+    CRITICAL_TYPES.has(alert.type) ? [] : prisma.notificationOptOut.findMany({ where: { portalUserId: { in: users.map((u) => u.id) }, type: alert.type }, select: { portalUserId: true } }),
+    alertDepartment(alert),
+  ]);
+  return pickUserRecipients(users, { roles: rule.roles, alertGroupId, optedOut: new Set(optOuts.map((o) => o.portalUserId)), type: alert.type });
+}
+
+// Department of the person (or the device's owner) an alert is about.
+async function alertDepartment(alert) {
+  if (alert.employeeId) {
+    const e = await prisma.monitoredEmployee.findUnique({ where: { id: alert.employeeId }, select: { groupId: true } });
+    if (e?.groupId) return e.groupId;
+  }
+  if (alert.deviceId) {
+    const d = await prisma.monitoredDevice.findUnique({ where: { id: alert.deviceId }, select: { owner: { select: { groupId: true } }, employees: { select: { groupId: true }, take: 1, orderBy: { updatedAt: 'desc' } } } });
+    return d?.owner?.groupId || d?.employees?.[0]?.groupId || null;
+  }
+  return null;
+}
+
+async function accountOwnerEmail(organisationId) {
+  if (!organisationId) return null;
+  const o = await prisma.organisation.findUnique({ where: { id: organisationId }, select: { accountOwnerEmail: true } });
+  return o?.accountOwnerEmail || null;
+}
+
+// Emails for an alert (company users by role and department, Techlogic
+// addresses, extras). Used by the E3 summary emails too.
+export async function alertRecipientEmails(alert, rule) {
+  const users = await alertUserRecipients(alert, rule);
+  return resolveRecipients(rule, { admins: users.map((u) => u.email), accountOwner: await accountOwnerEmail(alert.organisationId) });
 }
 
 // Context for templates: company name/timezone, device, person.
@@ -101,18 +142,33 @@ export async function alertContext(alert) {
 }
 
 // Email one alert now. Idempotent per (alert, notification number).
+// E4: each company user gets their own copy with a one-click unsubscribe
+// link for this rule (none for critical rules); Techlogic and extra
+// addresses share one copy.
 export async function notifyAlert(alert, { type = alert.type, now = new Date(), rule } = {}) {
   const r = rule || (await rulesFor(alert.organisationId))[alert.type];
-  const recipients = resolveRecipients(r, { admins: await adminEmails(alert.organisationId) });
+  const users = await alertUserRecipients(alert, r);
+  const recipients = resolveRecipients(r, { admins: users.map((u) => u.email), accountOwner: await accountOwnerEmail(alert.organisationId) });
   if (!recipients.length) return { sent: false, reason: 'no recipients' };
   const ctx = await alertContext(alert);
-  const mail = renderAlert(type, { ...ctx, now });
   const n = type === 'DEVICE_RECOVERED' ? 'recovered' : alert.notifyCount + 1;
-  const result = await sendEmail({ to: recipients, ...mail, tags: ['alert', type], idempotencyKey: `alert:${alert.id}:${n}`, template: `alert:${type}`, alertId: alert.id, organisationId: alert.organisationId });
+  const base = { tags: ['alert', type], template: `alert:${type}`, alertId: alert.id, organisationId: alert.organisationId };
+  const canUnsub = !CRITICAL_TYPES.has(alert.type);
+  const userEmails = new Set(users.map((u) => u.email.trim().toLowerCase()));
+  let mode = 'skipped';
+  for (const u of users) {
+    const mail = renderAlert(type, { ...ctx, now, unsubscribeUrl: canUnsub ? unsubscribeUrl(u.id, alert.type) : null });
+    mode = (await sendEmail({ to: u.email, ...mail, ...base, idempotencyKey: `alert:${alert.id}:${n}:${u.id}` })).mode;
+  }
+  const others = recipients.filter((e) => !userEmails.has(e));
+  if (others.length) {
+    const mail = renderAlert(type, { ...ctx, now });
+    mode = (await sendEmail({ to: others, ...mail, ...base, idempotencyKey: `alert:${alert.id}:${n}` })).mode;
+  }
   if (type !== 'DEVICE_RECOVERED') {
     await prisma.alert.update({ where: { id: alert.id }, data: { lastNotifiedAt: now, notifyCount: { increment: 1 } } });
   }
-  return { sent: true, recipients, mode: result.mode };
+  return { sent: true, recipients, mode };
 }
 
 // Hook for E3 (grouping / caps). Default: send straight away.
