@@ -2,9 +2,9 @@
 
   <PropertyGroup>
     <!-- WinExe (no console window) so the always-on-top work-tracker widget
-         doesn't sit behind an ugly console. Log() output is still written via
-         Console.WriteLine, visible when launched with redirected output (e.g.
-         diagnose-agent.bat) but not when double-clicked/autostarted. -->
+         doesn't sit behind an ugly console. All log output goes to the rolling
+         file log in %LOCALAPPDATA%\TechlogicProductivity\logs (AgentLog.cs);
+         it is also echoed to stdout when launched with redirected output. -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
