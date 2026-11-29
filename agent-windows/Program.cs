@@ -32,6 +32,11 @@ internal static class Program
         // scaled-down screen sizes and screenshots only cover the top-left part.
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
 
+        // D3: the scheduled watchdog run (every minute) checks on the agent and
+        // exits; it only writes to the log when it has to act.
+        if (args.Any(a => a.Equals("--watchdog", StringComparison.OrdinalIgnoreCase)))
+            return Watchdog.Run(args);
+
         AgentLog.Init();
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             AgentLog.Error(LogCode.Unhandled, $"unhandled exception (terminating: {e.IsTerminating})", e.ExceptionObject as Exception);
@@ -310,6 +315,7 @@ internal static class Program
         HangMonitor.Watch("sample", () => (3L * Math.Max(1, policy.Current.SampleIntervalSec) + 10) * 1000);
         Guard("sample", agent.SampleOnce);
         HangMonitor.Beat("sample");
+        var lastHealth = DateTime.MinValue;
         var next = DateTime.UtcNow;
         while (!token.IsCancellationRequested)
         {
@@ -335,6 +341,12 @@ internal static class Program
             }
             Guard("sample", agent.SampleOnce);
             HangMonitor.Beat("sample");
+            // D3: the watchdog treats a health file older than 3 minutes as frozen.
+            if ((DateTime.UtcNow - lastHealth).TotalSeconds >= 30 && Environment.GetEnvironmentVariable("AGENT_TEST_NO_HEALTH") != "1")
+            {
+                agent.WriteHealthFile("sample");
+                lastHealth = DateTime.UtcNow;
+            }
         }
     }
 
@@ -808,6 +820,8 @@ internal sealed class Agent
         Heartbeat?.Wake();
     }
 
+    public void WriteHealthFile(string reason) => HealthFile.Write(_cfg, _state, reason);
+
     // What the heartbeat reports (D1). Field names are the server's contract.
     public object HealthSnapshot()
     {
@@ -841,6 +855,7 @@ internal sealed class Agent
             notMonitored = _notMonitored,
             notMonitoredReason = _notMonitoredReason, // A11
             spoolTruncated = _spoolTruncated, // A8
+            watchdogRestartsLastHour = Watchdog.RestartsLastHour(AppContext.BaseDirectory), // D3
         };
     }
 

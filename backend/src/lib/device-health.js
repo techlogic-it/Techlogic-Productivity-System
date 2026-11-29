@@ -35,6 +35,7 @@ export function sanitizeHeartbeat(body, now = new Date()) {
     screenshotsEnabled: bool(b.screenshotsEnabled),
     lastScreenshotError: str(b.lastScreenshotError, 60),
     notMonitored: bool(b.notMonitored) ?? false,
+    watchdogRestarts: int(b.watchdogRestartsLastHour) ?? 0, // D3
   };
 }
 
@@ -47,6 +48,7 @@ export function reportedState(h, now = new Date()) {
   const recentError = h.lastErrorAt && now - h.lastErrorAt < 15 * 60_000;
   if (h.consecutiveFailures >= DEGRADED_FAILURES) return 'DEGRADED';
   if (h.quarantinedCount > 0) return 'DEGRADED';
+  if (h.watchdogRestarts > 3) return 'DEGRADED'; // D3: restarted more than 3 times in an hour
   if (h.clockSkewSec != null && Math.abs(h.clockSkewSec) > 600) return 'DEGRADED';
   if (h.spoolOldestAt && now - h.spoolOldestAt > 3600_000) return 'DEGRADED';
   if (recentError && h.lastScreenshotError) return 'DEGRADED';

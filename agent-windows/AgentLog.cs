@@ -187,6 +187,7 @@ internal static class LogCode
     public const string Session = "SESSION";
     public const string Heartbeat = "HEARTBEAT";
     public const string NotMonitored = "NOT_MONITORED";
+    public const string Watchdog = "WATCHDOG";
     public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";
