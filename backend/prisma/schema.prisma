@@ -350,6 +350,7 @@ model Alert {
   notifyCount    Int       @default(0)
   acknowledgedAt DateTime?
   acknowledgedBy String?
+  note           String? // E6: note added when acknowledging (or later)
   resolvedAt     DateTime?
   details        Json?
   notifyPending  Boolean   @default(false) // E3: waiting for the dispatch pass
