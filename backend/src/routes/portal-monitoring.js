@@ -31,6 +31,7 @@ import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, GAP_LABEL }
 import { validateSnooze, REASON_LABEL, ukBankHolidays, HOLIDAY_CALENDARS } from '../lib/snooze.js';
 import { coverageOverview } from '../lib/coverage.js';
 import { parseRoles } from '../lib/notification-prefs.js';
+import { alertOrgScope, alertWhere, listAlerts } from '../lib/alerts-view.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -1203,36 +1204,66 @@ router.post(
   }),
 );
 
-// ── Alerts (E2) ─────────────────────────────────────────────────────────────
-// Open and recent alerts for the caller's company (provider: ?organisationId=).
+// ── Alerts (E2, E6) ─────────────────────────────────────────────────────────
+// E6: the Alerts page. ?state=open|acknowledged|active|resolved|all,
+// ?type=, ?groupId= (department), ?organisationId= (provider narrowing to one
+// company). Without organisationId a provider sees every company in scope.
 router.get(
   '/alerts',
   requirePortalRole('MANAGER'),
   asyncHandler(async (req, res) => {
-    const orgId = targetOrgId(req);
-    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
-    const state = req.query.state === 'all' ? undefined : { in: ['OPEN', 'ACKNOWLEDGED'] };
-    const alerts = await prisma.alert.findMany({
-      where: { organisationId: orgId, ...(state ? { state } : {}) },
-      orderBy: { firstSeenAt: 'desc' },
-      take: 200,
-    });
-    res.json(alerts);
+    const u = req.portalUser;
+    const orgPick = isProviderRole(u.role) ? providerOrgScope(req) : null;
+    if (isProviderRole(u.role) && req.query.organisationId && !orgPick) return res.status(403).json({ error: 'Company not in your scope' });
+    let deptEmployeeIds = null, deptDeviceIds = null;
+    if (req.query.groupId) {
+      const emps = await prisma.monitoredEmployee.findMany({ where: { groupId: String(req.query.groupId), ...scopeFor(u) }, select: { id: true, primaryDeviceId: true } });
+      deptEmployeeIds = emps.map((e) => e.id);
+      deptDeviceIds = emps.map((e) => e.primaryDeviceId).filter(Boolean);
+    }
+    const where = alertWhere(alertOrgScope(u, orgPick), { state: req.query.state || 'active', type: req.query.type || undefined, deptEmployeeIds, deptDeviceIds });
+    res.json(await listAlerts(where));
   }),
 );
 
-// E3: acknowledge an alert. Stops re-notification; it still resolves (and
-// sends the recovery email) when the problem clears.
+// E6: open count for the nav badge.
+router.get(
+  '/alerts/count',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const open = await prisma.alert.count({ where: { ...alertOrgScope(req.portalUser), state: 'OPEN' } });
+    res.json({ open });
+  }),
+);
+
+// E3/E6: acknowledge an alert, with an optional note. Stops re-notification;
+// it still resolves (and sends the recovery email) when the problem clears.
 router.post(
   '/alerts/:id/acknowledge',
   requirePortalRole('MANAGER'),
   asyncHandler(async (req, res) => {
-    const orgId = targetOrgId(req);
-    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
-    const ok = await acknowledgeAlert(req.params.id, orgId, req.portalUser.id);
-    if (!ok) return res.status(404).json({ error: 'Open alert not found' });
-    await logAccess(req.portalUser, 'ACK_ALERT', { meta: { alertId: req.params.id } });
-    res.json({ ok: true });
+    const alert = await prisma.alert.findFirst({ where: { id: req.params.id, ...alertOrgScope(req.portalUser) }, select: { id: true, organisationId: true } });
+    if (!alert) return res.status(404).json({ error: 'Alert not found' });
+    const ok = await acknowledgeAlert(alert.id, alert.organisationId, req.portalUser.id);
+    if (!ok) return res.status(409).json({ error: 'Only an open alert can be acknowledged' });
+    const note = String(req.body?.note || '').trim().slice(0, 1000);
+    if (note) await prisma.alert.update({ where: { id: alert.id }, data: { note } });
+    await logAccess(req.portalUser, 'ACK_ALERT', { organisationId: alert.organisationId, meta: { alertId: alert.id } });
+    const [view] = await listAlerts({ id: alert.id }, 1);
+    res.json(view);
+  }),
+);
+
+// E6: add or change the note on any alert in scope.
+router.patch(
+  '/alerts/:id',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const alert = await prisma.alert.findFirst({ where: { id: req.params.id, ...alertOrgScope(req.portalUser) }, select: { id: true } });
+    if (!alert) return res.status(404).json({ error: 'Alert not found' });
+    await prisma.alert.update({ where: { id: alert.id }, data: { note: String(req.body?.note || '').trim().slice(0, 1000) || null } });
+    const [view] = await listAlerts({ id: alert.id }, 1);
+    res.json(view);
   }),
 );
 

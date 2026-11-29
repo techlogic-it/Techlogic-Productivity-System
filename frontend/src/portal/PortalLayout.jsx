@@ -42,9 +42,13 @@ export default function PortalLayout({ children }) {
 
   // D5: devices needing attention, refreshed every 5 minutes.
   const [attention, setAttention] = useState(0);
+  const [openAlerts, setOpenAlerts] = useState(0);
   useEffect(() => {
     if (!isAtLeast(user?.role, 'MANAGER')) return undefined;
-    const load = () => portalApi.get('/monitoring/health/summary').then((r) => setAttention(r.data?.needsAttention || 0)).catch(() => {});
+    const load = () => {
+      portalApi.get('/monitoring/health/summary').then((r) => setAttention(r.data?.needsAttention || 0)).catch(() => {});
+      portalApi.get('/monitoring/alerts/count').then((r) => setOpenAlerts(r.data?.open || 0)).catch(() => {}); // E6
+    };
     load();
     const t = setInterval(load, 5 * 60 * 1000);
     return () => clearInterval(t);
@@ -72,6 +76,7 @@ export default function PortalLayout({ children }) {
           {isAtLeast(user?.role, 'MANAGER') && <NavItem to="/portal/executive">Executive summary</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && <NavItem to="/portal/time-tracking">Time Tracking</NavItem>}
           {isAtLeast(user?.role, 'MANAGER') && <NavItem to="/portal/devices" badge={attention}>Devices</NavItem>}
+          {isAtLeast(user?.role, 'MANAGER') && <NavItem to="/portal/alerts" badge={openAlerts}>Alerts</NavItem>}
           {isAtLeast(user?.role, 'ORG_ADMIN') && <NavItem to="/portal/admin">{user?.role === 'PROVIDER_ADMIN' || user?.role === 'PROVIDER_SUPPORT' || user?.role === 'PROVIDER_VIEWER' ? 'Companies' : 'Admin'}</NavItem>}
           {isAtLeast(user?.role, 'ORG_ADMIN') && <NavItem to="/portal/settings">Settings</NavItem>}
           {isAtLeast(user?.role, 'GROUP_ADMIN') && !isAtLeast(user?.role, 'PROVIDER_VIEWER') && <NavItem to="/portal/notifications">Notifications</NavItem>}
