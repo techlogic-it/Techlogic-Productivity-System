@@ -45,6 +45,11 @@ internal static class Program
             AgentLog.Error(LogCode.Unhandled, "unobserved task exception", e.Exception);
             e.SetObserved();
         };
+        // H1: the uninstaller asks the agent to retire the device, because the
+        // token is DPAPI-encrypted and only this user's agent can read it.
+        if (args.Any(x => x.Equals("--retire", StringComparison.OrdinalIgnoreCase)))
+            return RetireDevice(args);
+
         // I3: ZIP of logs, diagnose report and redacted state on the desktop.
         if (args.Any(x => x.Equals("--bundle", StringComparison.OrdinalIgnoreCase)))
             return SupportBundle.Run(args);
@@ -167,6 +172,22 @@ internal static class Program
             AgentLog.Error(LogCode.Fatal, "agent stopped because of an error", ex);
             return 1;
         }
+    }
+
+    private static int RetireDevice(string[] args)
+    {
+        try
+        {
+            var cfg = Config.Load(args);
+            var state = AgentState.Load(cfg.StatePath);
+            if (string.IsNullOrEmpty(state.AgentToken)) { AgentLog.Info(LogCode.Enroll, "retire: not enrolled, nothing to retire"); return 0; }
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{cfg.ServerUrl}/api/monitoring/retire");
+            req.Headers.Add("Authorization", $"Bearer {state.AgentToken}");
+            using var res = AgentHttp.SendAsync(req).GetAwaiter().GetResult();
+            AgentLog.Info(LogCode.Enroll, $"retire: server answered HTTP {(int)res.StatusCode}");
+            return res.IsSuccessStatusCode ? 0 : 1;
+        }
+        catch (Exception ex) { AgentLog.Warn(LogCode.Enroll, "retire failed (best effort)", ex); return 1; }
     }
 
     // --once (diagnostics): enrol and fetch policy a single time, take two

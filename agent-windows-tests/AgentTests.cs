@@ -247,3 +247,50 @@ public class SupportBundleTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 }
+
+public class ProtectedStateTests
+{
+    [Fact]
+    public void Token_and_key_are_encrypted_on_disk_and_read_back()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"state-{Guid.NewGuid()}.json");
+        try
+        {
+            new AgentState { DeviceId = "d1", AgentToken = "TOKEN-PLAIN-123", EnrolledKey = "KEY-PLAIN-456" }.Save(path);
+            var text = File.ReadAllText(path);
+            Assert.DoesNotContain("TOKEN-PLAIN-123", text);
+            Assert.DoesNotContain("KEY-PLAIN-456", text);
+            Assert.Contains("dp1:", text);
+            var back = AgentState.Load(path);
+            Assert.Equal("TOKEN-PLAIN-123", back.AgentToken);
+            Assert.Equal("KEY-PLAIN-456", back.EnrolledKey);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Plain_text_state_from_an_older_version_is_migrated()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"state-{Guid.NewGuid()}.json");
+        try
+        {
+            File.WriteAllText(path, "{\"DeviceId\":\"d1\",\"AgentToken\":\"OLD-PLAIN-TOKEN\"}");
+            var s = AgentState.Load(path);
+            Assert.Equal("OLD-PLAIN-TOKEN", s.AgentToken);
+            Assert.DoesNotContain("OLD-PLAIN-TOKEN", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Undecryptable_token_is_treated_as_missing()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"state-{Guid.NewGuid()}.json");
+        try
+        {
+            File.WriteAllText(path, "{\"DeviceId\":\"d1\",\"AgentToken\":\"dp1:bm90LXJlYWxseS1kcGFwaQ==\"}");
+            Assert.Null(AgentState.Load(path).AgentToken);
+        }
+        finally { File.Delete(path); }
+    }
+}

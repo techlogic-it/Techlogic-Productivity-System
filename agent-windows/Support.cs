@@ -112,20 +112,52 @@ internal sealed class AgentState
     // Last time this device re-enrolled after a token rejection; limits re-enrol to one per 15 min.
     public DateTime? LastReEnrolAt { get; set; }
 
+    // H1: the token and the enrolment key are stored DPAPI-encrypted for this
+    // Windows user ("dp1:..."). A plain-text file from an older version is
+    // read once and rewritten encrypted. A file copied from another user or
+    // PC cannot be decrypted: the token is then treated as missing and the
+    // agent re-enrols with its key (A2) or reports not enrolled.
     public static AgentState Load(string path)
     {
         if (File.Exists(path))
         {
-            try { return JsonSerializer.Deserialize<AgentState>(File.ReadAllText(path)) ?? new AgentState(); }
+            try
+            {
+                var s = JsonSerializer.Deserialize<AgentState>(File.ReadAllText(path)) ?? new AgentState();
+                var plain = (s.AgentToken is { Length: > 0 } t && !Secure.IsProtected(t)) || (s.EnrolledKey is { Length: > 0 } k && !Secure.IsProtected(k));
+                if (s.AgentToken is not null) s.AgentToken = Secure.Unprotect(s.AgentToken);
+                if (s.EnrolledKey is not null) s.EnrolledKey = Secure.Unprotect(s.EnrolledKey);
+                if (plain)
+                {
+                    try { s.Save(path); AgentLog.Info(LogCode.State, "state file migrated: token and key are now encrypted (H1)"); }
+                    catch (Exception ex) { AgentLog.Warn(LogCode.StateWriteFailed, "could not rewrite the state file encrypted", ex); }
+                }
+                return s;
+            }
             catch { /* fall through */ }
         }
         return new AgentState();
     }
 
     public void Save(string path)
-        => File.WriteAllText(path, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-    // NOTE (production): DPAPI-encrypt AgentToken (ProtectedData.Protect) and store
-    // under %ProgramData%\ProductivityAgent rather than plaintext beside the exe.
+    {
+        var onDisk = new AgentState
+        {
+            DeviceId = DeviceId,
+            AgentToken = string.IsNullOrEmpty(AgentToken) ? AgentToken : Secure.Protect(AgentToken),
+            EnrolledKey = string.IsNullOrEmpty(EnrolledKey) ? EnrolledKey : Secure.Protect(EnrolledKey),
+            Claimed = Claimed,
+            LastPolicy = LastPolicy,
+            Retired = Retired,
+            LastReEnrolAt = LastReEnrolAt,
+        };
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        // Atomic: a crash never leaves a half-written state file.
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(onDisk, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(tmp, path, overwrite: true);
+    }
 }
 
 internal sealed class Policy
