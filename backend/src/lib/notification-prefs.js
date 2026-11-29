@@ -23,6 +23,7 @@ export function parseRoles(v) {
 
 // Default roles for a rule: its 'admins' recipient means company admins.
 export function defaultRoles(rule) {
+  if (rule?.roles) return rule.roles;
   return (rule?.recipients || []).includes('admins') ? ['ORG_ADMIN'] : [];
 }
 

@@ -1389,6 +1389,11 @@ router.put(
     if (!DEFAULT_RULES[type]) return res.status(404).json({ error: 'Unknown alert rule' });
     if (DEFAULT_RULES[type].locked) return res.status(403).json({ error: 'This rule is managed by Techlogic' });
     const { enabled, threshold, extraRecipients, roles } = req.body || {};
+    // C6: "not signed in by" takes a time (HH:MM) and working days (1=Mon .. 7=Sun).
+    if (type === 'NO_SIGN_IN_BY' && threshold) {
+      if (threshold.time !== undefined && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(String(threshold.time))) return res.status(400).json({ error: 'time must be HH:MM' });
+      if (threshold.days !== undefined && !/^[1-7](,[1-7])*$/.test(String(threshold.days))) return res.status(400).json({ error: 'days must be like 1,2,3,4,5' });
+    }
     const data = {
       // E4: roles that get this rule; [] or '' resets to the default.
       ...(roles !== undefined ? { roles: parseRoles(roles).join(',') || null } : {}),
@@ -1398,7 +1403,7 @@ router.put(
     };
     await prisma.alertRule.upsert({
       where: { organisationId_type: { organisationId: orgId, type } },
-      create: { organisationId: orgId, type, enabled: data.enabled ?? true, threshold: data.threshold, extraRecipients: data.extraRecipients, roles: data.roles },
+      create: { organisationId: orgId, type, enabled: data.enabled ?? !DEFAULT_RULES[type].defaultOff, threshold: data.threshold, extraRecipients: data.extraRecipients, roles: data.roles },
       update: data,
     });
     res.json((await rulesFor(orgId))[type]);

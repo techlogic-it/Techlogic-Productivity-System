@@ -30,6 +30,28 @@ function MyNotifications() {
   );
 }
 
+// C6: time and days for the optional "not signed in by" alert.
+const DAY_NAMES = [['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['7', 'Sun']];
+function SignInRule({ rule, save }) {
+  const days = new Set(String(rule.days || '1,2,3,4,5').split(','));
+  const setDays = (d, on) => {
+    const next = DAY_NAMES.map(([v]) => v).filter((v) => (v === d ? on : days.has(v)));
+    if (next.length) save(rule, { threshold: { time: rule.time, days: next.join(',') } });
+  };
+  return (
+    <div className="ml-6 mt-1 text-xs text-gray-600 space-y-1">
+      <div>Off by default. Emails the person's department manager (and admins) when they have not signed in by:</div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <input type="time" defaultValue={rule.time || '10:00'} onBlur={(e) => e.target.value && e.target.value !== rule.time && save(rule, { threshold: { time: e.target.value, days: rule.days } })} className="rounded border border-gray-300 px-1 py-0.5" />
+        {DAY_NAMES.map(([v, l]) => (
+          <label key={v} className="flex items-center gap-0.5"><input type="checkbox" checked={days.has(v)} onChange={(e) => setDays(v, e.target.checked)} />{l}</label>
+        ))}
+      </div>
+      <div className="text-gray-400">People on leave (snoozed) and company holidays are skipped.</div>
+    </div>
+  );
+}
+
 function RuleRecipients({ orgId }) {
   const q = orgId ? `?organisationId=${orgId}` : '';
   const [rules, setRules] = useState([]);
@@ -57,6 +79,7 @@ function RuleRecipients({ orgId }) {
                   <span className={r.enabled ? 'text-gray-800' : 'text-gray-400'}>{label(r.type)}</span>
                 </label>
                 {(r.recipients || []).includes('support') && <div className="text-xs text-gray-400 ml-6">Techlogic support is also told</div>}
+                {r.type === 'NO_SIGN_IN_BY' && <SignInRule rule={r} save={save} />}
               </td>
               <td className="py-2 pr-3">
                 {ROLES.map(([role, l]) => (

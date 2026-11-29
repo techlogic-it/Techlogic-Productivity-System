@@ -14,6 +14,7 @@ import { getMonitoringSettings } from './monitoring-rollup.js';
 import { isSnoozed as snoozeCheck } from './snooze.js';
 import { coverageOverview } from './coverage.js';
 import { parseRoles, defaultRoles, pickUserRecipients, CRITICAL_TYPES, unsubscribeUrl } from './notification-prefs.js';
+import { checkNoSignIn } from './attendance-alerts.js';
 
 export const DEFAULT_RULES = Object.freeze({
   AGENT_SILENT: { recipients: ['admins', 'support'], timing: 'immediate', renotifyHours: 4 },
@@ -28,6 +29,9 @@ export const DEFAULT_RULES = Object.freeze({
   COMPANY_COVERAGE_LOW: { recipients: ['support', 'admins'], timing: 'daily', thresholdPct: 90 }, // fed by D6
   PLATFORM_INCIDENT: { recipients: ['oncall'], timing: 'immediate', locked: true }, // fed by D7
   DEVICE_RECOVERED: { recipients: ['same'], timing: 'immediate' },
+  // C6: optional, off until a company turns it on. Department managers (their
+  // department only) and admins by default.
+  NO_SIGN_IN_BY: { recipients: ['admins'], timing: 'immediate', time: '10:00', days: '1,2,3,4,5', defaultOff: true, roles: ['ORG_ADMIN', 'GROUP_ADMIN'] },
 });
 
 // Health state -> alert type opened while the device is in that state.
@@ -40,7 +44,7 @@ const RESOLVING_STATES = new Set(['HEALTHY', 'OFFLINE_EXPECTED', 'DISABLED', 'RE
 export function mergeRule(type, row) {
   const base = DEFAULT_RULES[type];
   if (!base) return null;
-  if (!row || base.locked) return { type, enabled: true, ...base, roles: defaultRoles(base), extraRecipients: [] };
+  if (!row || base.locked) return { type, enabled: !base.defaultOff, ...base, roles: defaultRoles(base), extraRecipients: [] };
   const roles = row.roles != null && row.roles !== '' ? parseRoles(row.roles) : defaultRoles(base); // E4
   return {
     type,
@@ -181,7 +185,8 @@ export async function openAlert({ organisationId, type, deviceId = null, employe
   const rule = (await rulesFor(organisationId))[type];
   if (!rule || !rule.enabled) return null;
   if ((employeeId || deviceId) && (await isSnoozed({ organisationId, employeeId, deviceId }, now))) return null;
-  const existing = await prisma.alert.findFirst({ where: { organisationId, type, deviceId, state: { in: ['OPEN', 'ACKNOWLEDGED'] } } });
+  // A person-level alert (no device, C6) is one per person, not one per company.
+  const existing = await prisma.alert.findFirst({ where: { organisationId, type, deviceId, ...(deviceId ? {} : employeeId ? { employeeId } : {}), state: { in: ['OPEN', 'ACKNOWLEDGED'] } } });
   if (existing) return existing;
   const alert = await prisma.alert.create({
     data: { organisationId, type, deviceId, employeeId, state: 'OPEN', firstSeenAt: now, details },
@@ -248,6 +253,11 @@ export async function runAlertChecks({ now = new Date() } = {}) {
   try { coverage = new Map((await coverageOverview({}, now)).map((c) => [c.organisationId, c])); } catch (e) { console.error(`[alerts] coverage check failed: ${e.message}`); }
   for (const org of orgs) {
     const rules = await rulesFor(org.id);
+
+    // C6: optional "not signed in by" alert.
+    if (rules.NO_SIGN_IN_BY?.enabled) {
+      try { await checkNoSignIn({ org, rule: rules.NO_SIGN_IN_BY, now, openAlert }); } catch (e) { console.error(`[alerts] no-sign-in check failed for ${org.id}: ${e.message}`); }
+    }
 
     const cov = coverage.get(org.id);
     if (cov) {
