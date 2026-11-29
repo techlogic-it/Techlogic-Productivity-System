@@ -1663,6 +1663,7 @@ router.patch(
     if (forceReenrol || rotateToken) {
       data.agentTokenHash = null;
       data.reenrolRequestedAt = new Date();
+      await prisma.monitoredDeviceToken.deleteMany({ where: { deviceId: target.id } }); // G3: every user's token on this PC
     }
     const updated = await prisma.monitoredDevice.update({ where: { id: target.id }, data });
     const { agentTokenHash, ...device } = updated;

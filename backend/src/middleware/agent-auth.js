@@ -47,8 +47,13 @@ export function bearerToken(header) {
   return token || null;
 }
 
-const findDeviceByTokenHash = (agentTokenHash) =>
-  prisma.monitoredDevice.findUnique({ where: { agentTokenHash } });
+// The device's own token, or one of its per-user tokens (G3).
+const findDeviceByTokenHash = async (agentTokenHash) => {
+  const device = await prisma.monitoredDevice.findUnique({ where: { agentTokenHash } });
+  if (device) return device;
+  const extra = await prisma.monitoredDeviceToken.findUnique({ where: { tokenHash: agentTokenHash }, include: { device: true } });
+  return extra?.device ?? null;
+};
 
 // Builds the agent auth middleware. `allowDisabled` lets a disabled device
 // through (used by /heartbeat, story D1, so a disabled PC still reports in and

@@ -469,6 +469,10 @@ model MonitoredDevice {
   // Set by "Force re-enrol" (G5): the token is cleared and the agent may
   // re-enrol onto this same record with its enrolment key.
   reenrolRequestedAt DateTime?
+  // G3: stable per-company id of the physical PC = sha256(organisationId +
+  // the agent's hash of the Windows MachineGuid). Cannot be correlated
+  // across customers. Reinstalls and extra users reuse the same record.
+  machineId      String?
   agentVersion   String?
   // Only the SHA-256 hash of the agent token is stored, never the token itself.
   agentTokenHash String?           @unique
@@ -488,6 +492,22 @@ model MonitoredDevice {
   notMonitored  NotMonitoredLog[]
   health        DeviceHealth?
   healthEvents  DeviceHealthEvent[]
+  tokens        MonitoredDeviceToken[]
+
+  @@unique([organisationId, machineId])
+}
+
+// G3: extra agent tokens for a device shared by several Windows users (one
+// per-user agent each), so one user's enrolment never invalidates another's.
+// The device's own agentTokenHash still works; Force re-enrol clears both.
+model MonitoredDeviceToken {
+  id         String          @id @default(uuid())
+  deviceId   String
+  device     MonitoredDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  tokenHash  String          @unique
+  createdAt  DateTime        @default(now())
+
+  @@index([deviceId, createdAt])
 }
 
 // A monitored person. Kept separate from User; userId optionally links to the
