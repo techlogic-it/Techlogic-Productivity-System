@@ -1,0 +1,14 @@
+<!-- F7: per-machine MSI for Intune / Group Policy.
+     dotnet build installer/msi -c Release -p:AgentExe=<path to signed ProductivityAgent.exe> -p:ProductVersion=1.2.3 -->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>TechlogicProductivity</OutputName>
+    <Platform>x64</Platform>
+    <AgentExe Condition="'$(AgentExe)' == ''">..\..\publish\ProductivityAgent.exe</AgentExe>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.9.0</ProductVersion>
+    <DefineConstants>AgentExe=$(AgentExe);ProductVersion=$(ProductVersion)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

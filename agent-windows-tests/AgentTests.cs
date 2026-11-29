@@ -410,3 +410,31 @@ public class UpdaterTests
     public void Guard_flags_are_not_passed_on() =>
         Assert.Equal(new[] { "--config", "c.json" }, Updater.CleanArgs(new[] { "--config", "c.json", "--update-guard", "--after-update" }).ToArray());
 }
+
+public class MachineConfigTests
+{
+    [Fact]
+    public void Msi_registry_values_are_the_fallback()
+    {
+        var reg = new Dictionary<string, string> { ["ServerUrl"] = "https://msi.example/", ["EnrollmentKey"] = "msi-key", ["ClaimCode"] = "C1" };
+        var exeDir = Path.GetTempPath();
+        var cfg = Config.Load(Array.Empty<string>(), n => reg.GetValueOrDefault(n), exeDir);
+        Assert.Equal("https://msi.example", cfg.ServerUrl);
+        Assert.Equal("msi-key", cfg.EnrollmentKey);
+        Assert.Equal("C1", cfg.ClaimCode);
+        var cli = Config.Load(new[] { "--server", "https://cli.example", "--key", "k2" }, n => reg.GetValueOrDefault(n), exeDir);
+        Assert.Equal("https://cli.example", cli.ServerUrl); // command line still wins
+        Assert.Equal("k2", cli.EnrollmentKey);
+        Assert.Throws<Exception>(() => Config.Load(Array.Empty<string>(), _ => null, exeDir));
+    }
+
+    [Fact]
+    public void Data_goes_to_local_app_data_when_the_exe_folder_is_not_writable()
+    {
+        var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TechlogicProductivity");
+        var pf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Techlogic", "Productivity");
+        Assert.Equal(local, Config.DefaultDataDir(pf, _ => true)); // Program Files, even if writable (admin)
+        Assert.Equal(local, Config.DefaultDataDir(@"D:\ReadOnly", _ => false));
+        Assert.Equal(@"C:\Users\x\AppData\Local\TechlogicProductivity", Config.DefaultDataDir(@"C:\Users\x\AppData\Local\TechlogicProductivity", _ => true));
+    }
+}

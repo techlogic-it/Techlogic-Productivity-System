@@ -17,7 +17,10 @@ internal static class Watchdog
     public static int Run(string[] args)
     {
         var dir = AppContext.BaseDirectory;
-        var health = Path.Combine(dir, "agent.health.json");
+        // F7: health and restart records live with the state (per user under
+        // %LOCALAPPDATA% for the per-machine install).
+        var dataDir = DataDir(args, dir);
+        var health = Path.Combine(dataDir, "agent.health.json");
         var running = Mutex.TryOpenExisting(SingleInstance.MutexName, out var m);
         m?.Dispose();
 
@@ -46,8 +49,14 @@ internal static class Watchdog
             AgentLog.Error(LogCode.Watchdog, "watchdog could not start the agent", ex);
             return 1;
         }
-        RecordRestart(dir, reason);
+        RecordRestart(dataDir, reason);
         return 0;
+    }
+
+    private static string DataDir(string[] args, string exeDir)
+    {
+        try { return Config.Load(args.Where(a => !a.Equals("--watchdog", StringComparison.OrdinalIgnoreCase)).ToArray()).DataDir; }
+        catch { return Config.DefaultDataDir(exeDir); }
     }
 
     // Every other ProductivityAgent process in this Windows session (the

@@ -948,7 +948,7 @@ internal sealed class Agent
             notMonitored = _notMonitored,
             notMonitoredReason = _notMonitoredReason, // A11
             spoolTruncated = _spoolTruncated, // A8
-            watchdogRestartsLastHour = Watchdog.RestartsLastHour(AppContext.BaseDirectory), // D3
+            watchdogRestartsLastHour = Watchdog.RestartsLastHour(_cfg.DataDir), // D3, F7
         };
     }
 
