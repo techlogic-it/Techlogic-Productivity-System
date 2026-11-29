@@ -124,7 +124,7 @@ export default function PortalAdmin() {
         });
         if (data.inviteToken) {
           const link = `${window.location.origin}/portal/accept-invite?token=${data.inviteToken}`;
-          setSecret({ label: `Admin login for ${data.user.email} at "${company.name}" — send this link so they set a password and sign in`, value: link });
+          setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Admin login for ${data.user.email} at "${company.name}" — send this link so they set a password and sign in`, value: link });
         }
       }
       setNewCompany(EMPTY_COMPANY); setShowNew(false);
@@ -141,7 +141,7 @@ export default function PortalAdmin() {
       });
       if (data.inviteToken) {
         const link = `${window.location.origin}/portal/accept-invite?token=${data.inviteToken}`;
-        setSecret({ label: `Admin login for ${data.user.email} — send this link so they set a password and sign in`, value: link });
+        setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Admin login for ${data.user.email} — send this link so they set a password and sign in`, value: link });
       }
       setNewAdmin({ name: '', email: '' });
       loadOrg();
@@ -179,7 +179,7 @@ export default function PortalAdmin() {
         });
         if (data.inviteToken) {
           const link = `${window.location.origin}/portal/accept-invite?token=${data.inviteToken}`;
-          setSecret({ label: `Invite link for ${data.user.email} — manager of "${dept.name}", send it so they set a password`, value: link });
+          setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Invite link for ${data.user.email} — manager of "${dept.name}", send it so they set a password`, value: link });
         }
       }
       setNewDept({ name: '', managerName: '', managerEmail: '' });
@@ -195,7 +195,7 @@ export default function PortalAdmin() {
       setInvite({ email: '', name: '', role: 'VIEWER', groupId: '' });
       if (data.inviteToken) {
         const link = `${window.location.origin}/portal/accept-invite?token=${data.inviteToken}`;
-        setSecret({ label: `Invite link for ${data.user.email} — send it so they set a password`, value: link });
+        setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Invite link for ${data.user.email} — send it so they set a password`, value: link });
       }
       loadOrg();
     } catch (e) {
@@ -206,7 +206,7 @@ export default function PortalAdmin() {
     try {
       const { data } = await portalApi.post(`/orgs/organisations/${orgId}/users/${u.id}/invite`);
       const link = `${window.location.origin}/portal/accept-invite?token=${data.inviteToken}`;
-      setSecret({ label: `Invite link for ${u.email} — send it so they set a password`, value: link });
+      setSecret({ label: `${data.emailQueued ? "Email sent. " : ""}Invite link for ${u.email} — send it so they set a password`, value: link });
     } catch (e) {
       alert(e.response?.data?.error || 'Could not generate a link for this user.');
     }

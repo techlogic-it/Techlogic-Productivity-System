@@ -92,19 +92,36 @@ export const BACKOFF_MIN = [1, 3, 9, 27];
 
 const clean = (to) => [...new Set((Array.isArray(to) ? to : [to]).map((s) => String(s || '').trim()).filter(Boolean))];
 
+// E7: one EmailLog row per recipient, so support can answer "did the email
+// go out?" for any address. Never fails the send.
+async function writeLog(recipients, { template, alertId, organisationId, outboxId = null, status, subject }) {
+  try {
+    await prisma.emailLog.createMany({
+      data: recipients.map((recipient) => ({ recipient, template: template || 'other', subject: String(subject || '').slice(0, 300), alertId: alertId ?? null, organisationId: organisationId ?? null, outboxId, status })),
+    });
+  } catch (e) {
+    console.error(`[email] could not write EmailLog: ${e.message}`);
+  }
+}
+
 // Queue one email. Returns { sent:false, queued, mode, recipients }. With an
 // idempotencyKey, the same email is never queued twice (e.g. one alert).
-export async function sendEmail({ to, subject, html, text, tags, idempotencyKey } = {}) {
+// E7: template (e.g. 'invite', 'alert:AGENT_SILENT'), alertId and
+// organisationId are recorded in EmailLog.
+export async function sendEmail({ to, subject, html, text, tags, idempotencyKey, template, alertId, organisationId } = {}) {
   const recipients = clean(to);
   if (recipients.length === 0) return { sent: false, queued: false, mode: 'skipped', reason: 'no recipients', recipients };
+  const meta = { template: template || tags?.slice(0, 2).join(':') || 'other', alertId, organisationId, subject };
 
   if (!emailConfigured) {
     console.log(`[email:logmode] would send "${subject}" to ${recipients.join(', ')} (${(text || html || '').length} chars). Set BREVO_API_KEY to send for real.`);
+    await writeLog(recipients, { ...meta, status: 'LOGGED' });
     return { sent: false, queued: false, mode: 'logmode', recipients };
   }
 
+  let row;
   try {
-    await prisma.emailOutbox.create({
+    row = await prisma.emailOutbox.create({
       data: {
         to: recipients, subject, html: html ?? null, text: text ?? null, tags: tags ?? [],
         idempotencyKey: idempotencyKey ?? null, status: 'PENDING', nextAttemptAt: new Date(),
@@ -114,7 +131,8 @@ export async function sendEmail({ to, subject, html, text, tags, idempotencyKey 
     if (e?.code === 'P2002') return { sent: false, queued: false, mode: 'duplicate', recipients }; // idempotencyKey already used
     throw e;
   }
-  return { sent: false, queued: true, mode: 'queued', recipients };
+  await writeLog(recipients, { ...meta, outboxId: row?.id ?? null, status: 'QUEUED' });
+  return { sent: false, queued: true, mode: 'queued', recipients, outboxId: row?.id ?? null };
 }
 
 // Job tick: deliver due emails. Safe with several server instances: each row
@@ -139,20 +157,27 @@ export async function runEmailOutbox({ now = new Date(), provider = defaultProvi
     const r = await provider.deliver({ id: row.id, to: row.to, subject: row.subject, html: row.html, text: row.text, tags: row.tags });
     if (r.ok) {
       await prisma.emailOutbox.update({ where: { id: row.id }, data: { status: 'SENT', attempts, sentAt: new Date(), providerId: r.providerId ?? null, lastError: null } });
+      await updateLog(row.id, { status: 'SENT', providerMessageId: r.providerId ?? null, sentAt: new Date(), error: null });
       sent++;
       console.log(`[email] sent "${row.subject}" to ${row.to.length} recipient(s) via ${provider.name}`);
     } else if (r.retryable && attempts < MAX_ATTEMPTS) {
       const wait = BACKOFF_MIN[Math.min(attempts - 1, BACKOFF_MIN.length - 1)];
       await prisma.emailOutbox.update({ where: { id: row.id }, data: { status: 'PENDING', attempts, lastError: r.error, nextAttemptAt: new Date(now.getTime() + wait * 60_000) } });
+      await updateLog(row.id, { error: r.error });
       retried++;
       console.warn(`[email] "${row.subject}" attempt ${attempts} failed, retry in ${wait} min: ${r.error}`);
     } else {
       await prisma.emailOutbox.update({ where: { id: row.id }, data: { status: 'FAILED', attempts, lastError: r.error } });
+      await updateLog(row.id, { status: 'FAILED', error: r.error });
       failed++;
       console.error(`[email] "${row.subject}" failed permanently after ${attempts} attempt(s): ${r.error}`);
     }
   }
   return { sent, failed, retried };
+}
+
+async function updateLog(outboxId, data) {
+  try { await prisma.emailLog.updateMany({ where: { outboxId }, data }); } catch (e) { console.error(`[email] could not update EmailLog: ${e.message}`); }
 }
 
 export function newIdempotencyKey(...parts) {

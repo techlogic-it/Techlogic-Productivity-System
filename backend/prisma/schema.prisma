@@ -832,3 +832,28 @@ model CompanyHoliday {
 
   @@unique([organisationId, date])
 }
+
+// E7: one row per email recipient, with the delivery result. Written when the
+// email is queued, updated when Brevo accepts it (SENT + message id) and by
+// the Brevo webhook (E8: DELIVERED, SOFT_BOUNCE, HARD_BOUNCE, SPAM, BLOCKED).
+model EmailLog {
+  id                String    @id @default(uuid())
+  outboxId          String?
+  recipient         String
+  template          String // invite | password-reset | digest-daily | alert:AGENT_SILENT | ...
+  subject           String?
+  alertId           String?
+  organisationId    String?
+  providerMessageId String? // Brevo message id
+  status            String // LOGGED | QUEUED | SENT | FAILED | DELIVERED | SOFT_BOUNCE | HARD_BOUNCE | SPAM | BLOCKED
+  error             String?
+  createdAt         DateTime  @default(now())
+  sentAt            DateTime?
+  eventAt           DateTime? // last webhook event
+  updatedAt         DateTime  @updatedAt
+
+  @@index([outboxId])
+  @@index([recipient, createdAt])
+  @@index([providerMessageId])
+  @@index([organisationId, createdAt])
+}

@@ -1195,6 +1195,8 @@ router.post(
       text: 'This is a test email from Techlogic Productivity. If you can read it, email delivery is working.',
       html: '<p>This is a test email from <strong>Techlogic Productivity</strong>.</p><p>If you can read it, email delivery is working.</p>',
       tags: ['test'],
+      template: 'test',
+      organisationId: req.portalUser.organisationId ?? null,
     });
     res.json({ ok: true, mode: result.mode, recipients: result.recipients, emailConfigured });
   }),
@@ -1266,6 +1268,30 @@ router.put(
       update: data,
     });
     res.json((await rulesFor(orgId))[type]);
+  }),
+);
+
+// E7: provider search over EmailLog. ?q= (recipient or subject contains),
+// status, template prefix, organisationId. Provider support and viewer see
+// only their assigned companies; provider admin also sees platform emails.
+router.get(
+  '/email-log',
+  asyncHandler(async (req, res) => {
+    const u = req.portalUser;
+    if (!isProviderRole(u.role)) return res.status(403).json({ error: 'Techlogic staff only' });
+    const where = {};
+    if (u.role !== 'PROVIDER_ADMIN') where.organisationId = { in: u.assignedOrgIds?.length ? u.assignedOrgIds : ['__none__'] };
+    const pick = providerOrgScope(req);
+    if (pick) where.organisationId = pick;
+    if (req.query.status) where.status = String(req.query.status);
+    if (req.query.template) where.template = { startsWith: String(req.query.template) };
+    const q = String(req.query.q || '').trim();
+    if (q) where.OR = [{ recipient: { contains: q, mode: 'insensitive' } }, { subject: { contains: q, mode: 'insensitive' } }, { providerMessageId: q }];
+    const rows = await prisma.emailLog.findMany({ where, orderBy: { createdAt: 'desc' }, take: Math.min(500, Number(req.query.limit) || 200) });
+    const orgIds = [...new Set(rows.map((r) => r.organisationId).filter(Boolean))];
+    const orgs = new Map((await prisma.organisation.findMany({ where: { id: { in: orgIds } }, select: { id: true, name: true } })).map((o) => [o.id, o.name]));
+    await logAccess(u, 'VIEW_EMAIL_LOG', { meta: { q: q || undefined, status: req.query.status || undefined } });
+    res.json(rows.map((r) => ({ ...r, organisationName: orgs.get(r.organisationId) ?? null })));
   }),
 );
 
