@@ -107,6 +107,10 @@ internal sealed class AgentState
     // Last policy received from the server, so a PC that starts offline runs
     // with the company's real settings instead of defaults (A1).
     public Policy? LastPolicy { get; set; }
+    // Set when the server answers 410 device_retired (A2): stay idle until reinstalled.
+    public bool Retired { get; set; }
+    // Last time this device re-enrolled after a token rejection; limits re-enrol to one per 15 min.
+    public DateTime? LastReEnrolAt { get; set; }
 
     public static AgentState Load(string path)
     {

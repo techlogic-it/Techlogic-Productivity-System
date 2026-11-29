@@ -169,6 +169,8 @@ internal static class LogCode
     public const string UploadFailed = "UPLOAD_FAILED";
     public const string Offline = "OFFLINE";
     public const string TokenRejected = "TOKEN_REJECTED";
+    public const string DeviceDisabled = "DEVICE_DISABLED";
+    public const string DeviceRetired = "DEVICE_RETIRED";
     public const string State = "STATE";
     public const string StateWriteFailed = "STATE_WRITE_FAILED";
     public const string SpoolCorrupt = "SPOOL_CORRUPT";
