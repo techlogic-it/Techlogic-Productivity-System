@@ -6,6 +6,7 @@
 import prisma from '../prisma.js';
 import { dateOnly, employeesWithNoActivity } from './monitoring-rollup.js';
 import { sendEmail, emailConfigured } from './email.js';
+import { GAP_STATES, coveragePct } from './data-gaps.js';
 
 const WEEKDAY_NUM = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
 
@@ -41,12 +42,13 @@ async function buildDigest(orgId, fromStr, toStr) {
     where: { organisationId: orgId, summaryDate: { gte: dateOnly(fromStr), lte: dateOnly(toStr) } },
     include: { employee: { select: { displayName: true, upn: true } } },
   });
-  const total = { activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0 };
+  const total = { activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, noDataSec: 0 };
   const byEmp = new Map();
   for (const s of summaries) {
     total.activeSec += s.activeSec; total.idleSec += s.idleSec;
     total.productiveSec += s.productiveSec; total.neutralSec += s.neutralSec;
     total.nonProductiveSec += s.nonProductiveSec; total.overtimeSec += s.overtimeSec || 0;
+    total.noDataSec += s.noDataSec || 0; // G12
     const key = s.employeeId;
     if (!byEmp.has(key)) byEmp.set(key, { name: s.employee?.displayName || s.employee?.upn || 'Unnamed', activeSec: 0, idleSec: 0, productiveSec: 0, overtimeSec: 0 });
     const e = byEmp.get(key);
@@ -57,7 +59,9 @@ async function buildDigest(orgId, fromStr, toStr) {
   const employees = [...byEmp.values()]
     .map((e) => ({ ...e, productivityPct: pct(e.productiveSec, e.activeSec, e.idleSec) }))
     .sort((a, b) => b.activeSec - a.activeSec);
-  return { total: { ...total, productivityPct: pct(total.productiveSec, total.activeSec, total.idleSec) }, employees };
+  // G12: gaps never count against productivity; coverage shows how much of
+  // office time the agent was actually reporting.
+  return { total: { ...total, productivityPct: pct(total.productiveSec, total.activeSec, total.idleSec), coveragePct: coveragePct(total.activeSec + total.idleSec, total.noDataSec) }, employees };
 }
 
 // Working days in [fromStr, toStr] with nothing logged at all — the installer
@@ -67,13 +71,16 @@ async function buildDigest(orgId, fromStr, toStr) {
 async function buildNoActivityAlert(orgId, fromStr, toStr) {
   const employees = await prisma.monitoredEmployee.findMany({
     where: { organisationId: orgId, isActive: true },
-    select: { id: true, displayName: true, upn: true, organisationId: true, groupId: true, createdAt: true },
+    select: { id: true, displayName: true, upn: true, organisationId: true, groupId: true, createdAt: true, primaryDevice: { select: { health: { select: { healthState: true } } } } },
   });
   if (employees.length === 0) return [];
   const missing = await employeesWithNoActivity(employees, dateOnly(fromStr), dateOnly(toStr));
   const empById = new Map(employees.map((e) => [e.id, e]));
+  // G12: say which it is. A PC whose agent is not reporting (or has not been
+  // heard from for a week) is a monitoring gap, not a day off.
+  const notReporting = (e) => { const st = e?.primaryDevice?.health?.healthState; return GAP_STATES.has(st) || st === 'STALE'; };
   return missing
-    .map((m) => ({ ...m, name: empById.get(m.employeeId)?.displayName || empById.get(m.employeeId)?.upn || 'Unnamed' }))
+    .map((m) => ({ ...m, name: empById.get(m.employeeId)?.displayName || empById.get(m.employeeId)?.upn || 'Unnamed', agentNotReporting: notReporting(empById.get(m.employeeId)) }))
     .sort((a, b) => b.missingCount - a.missingCount)
     .slice(0, 10);
 }
@@ -93,11 +100,11 @@ function renderNoActivityHtml(noActivity) {
     <tr>
       <td style="padding:6px 10px;border-top:1px solid #fde68a">${escapeHtml(e.name)}</td>
       <td style="padding:6px 10px;border-top:1px solid #fde68a;text-align:right">${e.missingCount} of ${e.workingDays} working day${e.workingDays === 1 ? '' : 's'}</td>
-      <td style="padding:6px 10px;border-top:1px solid #fde68a;text-align:right;color:#92400e">last seen ${fmtLastSeenShort(e.lastSeenAt)}</td>
+      <td style="padding:6px 10px;border-top:1px solid #fde68a;text-align:right;color:#92400e">${noActivityReason(e)}, last seen ${fmtLastSeenShort(e.lastSeenAt)}</td>
     </tr>`).join('');
   return `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:16px;margin-bottom:16px">
-    <div style="font-weight:700;color:#92400e;margin-bottom:4px">⚠ No activity recorded</div>
-    <div style="color:#92400e;font-size:13px;margin-bottom:10px">These people logged nothing at all on one or more working days — could be a day off, or the agent/installer on their PC may have stopped working.</div>
+    <div style="font-weight:700;color:#92400e;margin-bottom:4px">⚠ No data on working days</div>
+    <div style="color:#92400e;font-size:13px;margin-bottom:10px">"Agent not reporting" means the monitoring on their PC has stopped, so we cannot tell whether they worked. "No sign-in recorded" means the PC was reporting normally but nobody used it (a day off, or working elsewhere).</div>
     <table style="width:100%;border-collapse:collapse;font-size:13px">${items}</table>
   </div>`;
 }
@@ -121,6 +128,7 @@ function renderHtml({ orgName, periodLabel, total, employees, noActivity }) {
           ${kpi('Productive', fmtDur(total.productiveSec))}
           ${kpi('Productivity', `${total.productivityPct}%`)}
           ${kpi('Overtime', fmtDur(total.overtimeSec))}
+          ${total.coveragePct != null && total.coveragePct < 100 ? kpi('Coverage', `${total.coveragePct}%`) : ''}
         </tr>
       </table>
     </div>
@@ -140,6 +148,9 @@ function renderHtml({ orgName, periodLabel, total, employees, noActivity }) {
   </div></body></html>`;
 }
 
+// G12: why a working day has no data.
+export const noActivityReason = (e) => (e.agentNotReporting ? 'agent not reporting' : 'no sign-in recorded');
+
 const kpi = (label, value) => `<td style="text-align:center;padding:6px">
   <div style="font-size:11px;color:#6b7280;text-transform:uppercase">${label}</div>
   <div style="font-size:18px;font-weight:700;color:#1f2937">${value}</div></td>`;
@@ -150,10 +161,10 @@ function escapeHtml(s) {
 
 function plainText({ orgName, periodLabel, total, employees, noActivity }) {
   const lines = [`${orgName} — ${periodLabel}`, '',
-    `Active ${fmtDur(total.activeSec)} · Productive ${fmtDur(total.productiveSec)} · Productivity ${total.productivityPct}% · Overtime ${fmtDur(total.overtimeSec)}`, ''];
+    `Active ${fmtDur(total.activeSec)} · Productive ${fmtDur(total.productiveSec)} · Productivity ${total.productivityPct}% · Overtime ${fmtDur(total.overtimeSec)}${total.coveragePct != null && total.coveragePct < 100 ? ` · Coverage ${total.coveragePct}% (agent not reporting for ${fmtDur(total.noDataSec)})` : ''}`, ''];
   if ((noActivity || []).length) {
-    lines.push('⚠ No activity recorded (day off, or agent/installer may have stopped working):');
-    for (const e of noActivity) lines.push(`  ${e.name}: missing ${e.missingCount} of ${e.workingDays} working days, last seen ${fmtLastSeenShort(e.lastSeenAt)}`);
+    lines.push('⚠ No data on working days:');
+    for (const e of noActivity) lines.push(`  ${e.name}: ${e.missingCount} of ${e.workingDays} working days, ${noActivityReason(e)}, last seen ${fmtLastSeenShort(e.lastSeenAt)}`);
     lines.push('');
   }
   for (const e of employees) lines.push(`${e.name}: ${fmtDur(e.activeSec)} active, ${fmtDur(e.productiveSec)} productive (${e.productivityPct}%)`);

@@ -720,6 +720,9 @@ model ActivitySummary {
   // the productive-weighted slice of it (so leisure after hours isn't "work").
   overtimeSec           Int               @default(0)
   overtimeProductiveSec Int               @default(0)
+  // G12: office-hours seconds when the agent was not reporting (SILENT,
+  // NEVER_REPORTED, NOT_MONITORED). Never part of productivity; drives coverage.
+  noDataSec             Int               @default(0)
   byCategory            Json? // { PRODUCTIVE: 1234, SOCIAL: 56, ... }
   topApps               Json? // [{ processName, displayName, sec }]
   createdAt             DateTime          @default(now())

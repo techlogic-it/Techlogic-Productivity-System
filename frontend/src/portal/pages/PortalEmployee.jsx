@@ -6,6 +6,7 @@ import { RingStat, hrsShort, RING } from '../components/RingStat';
 import TrendChart from '../components/TrendChart';
 import AppUsageBars from '../components/AppUsageBars';
 import { EmployeeDeviceBanner } from '../components/DeviceHealth';
+import DayStrip from '../components/DayStrip';
 
 // Browsers are one process for every tab, so a per-process total would just say
 // "Microsoft Edge". Label browser rows by their window-title's first segment
@@ -38,6 +39,7 @@ export default function PortalEmployee() {
   const [date, setDate] = useState(/^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('date') || '') ? searchParams.get('date') : fmtDateInput(new Date()));
   const [events, setEvents] = useState([]);
   const [screenshots, setScreenshots] = useState([]);
+  const [gapInfo, setGapInfo] = useState({ gaps: [] }); // G12
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -89,6 +91,9 @@ export default function PortalEmployee() {
       .finally(() => setLoading(false));
     // Separate call — screenshots being off/unavailable shouldn't break the rest
     // of the page, so a failure here is swallowed rather than surfaced as `error`.
+    portalApi.get(`/monitoring/timeline/gaps?employeeId=${id}&date=${date}`)
+      .then((r) => setGapInfo(r.data || { gaps: [] }))
+      .catch(() => setGapInfo({ gaps: [] }));
     portalApi.get(`/monitoring/screenshots?employeeId=${id}&date=${date}`)
       .then((r) => setScreenshots(r.data || []))
       .catch(() => setScreenshots([]));
@@ -208,6 +213,11 @@ export default function PortalEmployee() {
             sub={t.overtimeSec ? `+${fmtDur(t.overtimeSec)} overtime` : 'productive ÷ tracked'} />
         </div>
       ); })()}
+      {t.coveragePct != null && t.coveragePct < 100 && (
+        <p className="text-xs text-amber-800 mb-2">
+          Coverage {t.coveragePct}%: the agent was not reporting for {fmtDur(t.noDataSec)} of office time in this period. Productivity is worked out from the time that was recorded.
+        </p>
+      )}
       <p className="text-xs text-gray-400 mb-4">
         {preset === 'today' ? "Today's" : `${periodFrom} to ${periodTo}`} totals. App/site breakdown, screenshots and timeline below are always for one day at a time:
       </p>
@@ -238,6 +248,13 @@ export default function PortalEmployee() {
           className="rounded-lg border border-gray-300 px-2 py-1" />
         {windowed && <button onClick={() => { setFromTime(''); setToTime(''); }} className="text-xs text-teal-700 hover:underline">Clear</button>}
       </div>
+
+      {!loading && (hasActivity || gapInfo.gaps?.length > 0) && (
+        <div className="bg-white rounded-xl border border-gray-200 p-4 mb-6">
+          <div className="font-semibold text-gray-700 text-sm mb-3">Day at a glance</div>
+          <DayStrip date={date} events={events} gaps={gapInfo.gaps || []} />
+        </div>
+      )}
 
       {!loading && hasActivity && (
         <div className="bg-white rounded-xl border border-gray-200 p-4 mb-6">
@@ -333,7 +350,7 @@ export default function PortalEmployee() {
         {loading ? (
           <div className="p-6 text-gray-400 text-sm">Loading…</div>
         ) : filteredEvents.length === 0 ? (
-          <div className="p-6 text-gray-400 text-sm">{windowed && events.length > 0 ? 'No activity in the selected time window.' : 'No activity recorded for this day.'}</div>
+          <div className="p-6 text-gray-400 text-sm">{windowed && events.length > 0 ? 'No activity in the selected time window.' : gapInfo.gaps?.length ? 'No data: the agent was not reporting on this day.' : 'No activity recorded for this day.'}</div>
         ) : (
           <div className="p-4 pl-5">
             <ol className="relative border-l-2 border-gray-100 ml-2">

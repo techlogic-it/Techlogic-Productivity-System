@@ -1,5 +1,6 @@
 import prisma from '../prisma.js';
 import { claim as claimDirty, release as releaseDirty } from './rollup-queue.js';
+import { gapPeriods, subtractCovered, officeGapSecondsByDate } from './data-gaps.js';
 
 // Normalise a date string ("2026-05-25") or Date to UTC midnight of that day.
 // Matches the dateOnly() convention used in routes/daily-reports.js.
@@ -496,7 +497,7 @@ async function rollupEvents(events, onlyKeys = null) {
   const employeeIds = [...new Set(events.map((e) => e.employeeId))];
   const employees = await prisma.monitoredEmployee.findMany({
     where: { id: { in: employeeIds } },
-    select: { id: true, customerId: true, organisationId: true, groupId: true },
+    select: { id: true, customerId: true, organisationId: true, groupId: true, primaryDeviceId: true },
   });
   const metaByEmp = new Map(employees.map((e) => [e.id, e]));
   const cfgForEmp = (employeeId) => {
@@ -569,8 +570,15 @@ async function rollupEvents(events, onlyKeys = null) {
       if (onlyKeys && !onlyKeys.has(key)) continue;
       if (!groups.has(key)) groups.set(key, { employeeId: e.employeeId, summaryDate: day, raw: [] });
       groups.get(key).raw.push({ processName: e.processName, windowTitle: e.windowTitle, isIdle: e.isIdle, startMs: piece.startMs, endMs: piece.endMs });
+      if (!groups.get(key).deviceId) groups.get(key).deviceId = e.deviceId;
     }
   }
+
+  // G12: office-hours seconds per employee-day where the agent was not
+  // reporting (SILENT, NEVER_REPORTED, NOT_MONITORED), minus time covered by
+  // uploaded activity. Uses the person's primary device, else the device of
+  // that day's events.
+  const healthByDevice = await loadHealthTransitions(groups.values(), metaByEmp);
 
   // Tenant + customer are denormalised onto each summary (resolved above via
   // metaByEmp) so dashboard reads filter without joins and `scopeFor` applies.
@@ -588,6 +596,7 @@ async function rollupEvents(events, onlyKeys = null) {
       productiveSec: agg.productiveSec, neutralSec: agg.neutralSec, nonProductiveSec: agg.nonProductiveSec,
       overtimeSec: agg.overtimeSec, overtimeProductiveSec: agg.overtimeProductiveSec,
       byCategory: agg.byCategory, topApps,
+      noDataSec: noDataSecFor(g, meta, healthByDevice, cfgForEmp(g.employeeId)),
     };
     await prisma.activitySummary.upsert({
       where: { employeeId_summaryDate: { employeeId: g.employeeId, summaryDate: g.summaryDate } },
@@ -598,6 +607,44 @@ async function rollupEvents(events, onlyKeys = null) {
   }
 
   return { eventsProcessed: events.length, summariesUpserted };
+}
+
+// G12: monitor transitions for the devices behind `groups`, over the span of
+// their days (plus the last transition before it, for the starting state).
+async function loadHealthTransitions(groups, metaByEmp) {
+  const list = [...groups];
+  const byDevice = new Map();
+  if (!list.length) return byDevice;
+  const deviceIds = [...new Set(list.map((g) => metaByEmp.get(g.employeeId)?.primaryDeviceId || g.deviceId).filter(Boolean))];
+  if (!deviceIds.length) return byDevice;
+  const times = list.map((g) => g.summaryDate.getTime());
+  const from = new Date(Math.min(...times) - 2 * 86400_000);
+  const to = new Date(Math.max(...times) + 3 * 86400_000);
+  try {
+    const [inside, before] = await Promise.all([
+      prisma.deviceHealthEvent.findMany({ where: { deviceId: { in: deviceIds }, source: 'monitor', at: { gte: from, lt: to } }, select: { deviceId: true, at: true, state: true } }),
+      prisma.deviceHealthEvent.findMany({ where: { deviceId: { in: deviceIds }, source: 'monitor', at: { lt: from } }, orderBy: { at: 'desc' }, distinct: ['deviceId'], select: { deviceId: true, at: true, state: true } }),
+    ]);
+    for (const e of [...before, ...inside]) {
+      if (!byDevice.has(e.deviceId)) byDevice.set(e.deviceId, []);
+      byDevice.get(e.deviceId).push(e);
+    }
+  } catch (e) {
+    console.error(`[rollup] could not load device health for gaps: ${e.message}`);
+  }
+  return byDevice;
+}
+
+function noDataSecFor(g, meta, healthByDevice, cfg) {
+  const deviceId = meta?.primaryDeviceId || g.deviceId;
+  const transitions = deviceId && healthByDevice.get(deviceId);
+  if (!transitions?.length) return 0;
+  const date = g.summaryDate.toISOString().slice(0, 10);
+  // Wide window, then keep only this local date's office seconds.
+  const fromMs = g.summaryDate.getTime() - 86400_000;
+  const toMs = g.summaryDate.getTime() + 2 * 86400_000;
+  const gaps = subtractCovered(gapPeriods(transitions, fromMs, toMs), g.raw);
+  return officeGapSecondsByDate(gaps, cfg).get(date) || 0;
 }
 
 // Delete raw events older than the retention window. Summaries are untouched.
