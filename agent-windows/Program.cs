@@ -72,6 +72,9 @@ internal static class Program
             if (auth.Mode == DeviceMode.Retired)
                 AgentLog.Warn(LogCode.DeviceRetired, "this device was retired by the server; staying idle until reinstalled");
             var agent = new Agent(cfg, state, id, policy, auth);
+            // Sleep/hibernate (B1): the agent closes the open activity at the
+            // moment of suspend so the time asleep is never counted.
+            Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) => agent.OnPowerModeChanged(e.Mode);
 
             if (cfg.Once)
                 return RunOnce(cfg, state, id, policy, auth, agent);
@@ -512,6 +515,11 @@ internal sealed class Agent
     private readonly DeviceAuth _auth;
     private readonly List<Event> _buffer = new();
     private Segment? _current;
+    // Last sample, for gap detection (B1).
+    private bool _haveLastSample;
+    private DateTime _lastSampleWall;
+    private long _lastSampleTick, _lastSampleAwake;
+    private long _suspendedAtTicks; // UTC DateTime ticks of the last suspend, 0 = none; set from the SystemEvents thread
     private int _uploadFailures;
     private int _spoolErrors;
 
@@ -533,17 +541,91 @@ internal sealed class Agent
         var policy = _policy.Current;
         var isIdle = Capture.GetIdleSeconds() >= policy.IdleThresholdSec;
         var title = policy.CollectWindowTitles ? fg.WindowTitle : null;
-        var now = DateTime.UtcNow;
+        var now = AgentClock.UtcNow;
+        var tick = AgentClock.TickMs;
+        var awake = AgentClock.AwakeMs;
+
+        CloseAcrossGap(now, tick, awake, policy);
 
         if (_current is not null && (_current.ProcessName != fg.ProcessName || _current.IsIdle != isIdle))
             CloseSegment(now);
         _current ??= new Segment(fg.ProcessName, title, isIdle, now);
         if (_current.WindowTitle is null) _current.WindowTitle = title;
+
+        _haveLastSample = true;
+        _lastSampleWall = now;
+        _lastSampleTick = tick;
+        _lastSampleAwake = awake;
+    }
+
+    // B1: an open segment must never stretch across time the agent did not see.
+    // Since the last sample, if the PC slept, the wall clock moved by more than
+    // 2 min against the monotonic clock, or no sample ran for over 3 intervals,
+    // close the segment at the last sample (or at the suspend moment) and let
+    // this sample start a new one.
+    private void CloseAcrossGap(DateTime now, long tick, long awake, Policy policy)
+    {
+        var suspendedTicks = Interlocked.Exchange(ref _suspendedAtTicks, 0);
+        if (!_haveLastSample) return;
+
+        var intervalMs = Math.Max(1, policy.SampleIntervalSec) * 1000L;
+        var elapsedMs = tick - _lastSampleTick;                      // real time, includes sleep
+        var sleptMs = elapsedMs - (awake - _lastSampleAwake);       // time the PC was asleep
+        var clockShiftMs = (long)(now - _lastSampleWall).TotalMilliseconds - elapsedMs;
+
+        string? reason = null;
+        if (suspendedTicks != 0 || sleptMs > Math.Max(intervalMs, 30_000))
+            reason = $"PC slept {sleptMs / 1000}s";
+        else if (Math.Abs(clockShiftMs) > 120_000)
+            reason = $"system clock changed by {clockShiftMs / 1000}s";
+        else if (elapsedMs > 3 * intervalMs && elapsedMs > 60_000)
+            reason = $"no sample for {elapsedMs / 1000}s";
+        if (reason is null) return;
+
+        if (_current is not null)
+        {
+            var end = _lastSampleWall;
+            if (suspendedTicks != 0)
+            {
+                // The user was still here up to the suspend, which is at most one interval after the last sample.
+                var suspendedAt = new DateTime(suspendedTicks, DateTimeKind.Utc);
+                if (suspendedAt > end && suspendedAt <= end.AddMilliseconds(intervalMs)) end = suspendedAt;
+            }
+            CloseSegment(end);
+        }
+        AgentLog.Info(LogCode.ActivityGap, $"{reason}; open activity closed at {_lastSampleWall:HH:mm:ss}Z, nothing counted across the gap");
+    }
+
+    // Called on the SystemEvents thread: only records the moment; the capture
+    // loop acts on it at the next sample after resume.
+    public void OnPowerModeChanged(Microsoft.Win32.PowerModes mode)
+    {
+        if (mode == Microsoft.Win32.PowerModes.Suspend)
+        {
+            Interlocked.Exchange(ref _suspendedAtTicks, AgentClock.UtcNow.Ticks);
+            AgentLog.Info(LogCode.Power, "SLEEP: PC is suspending");
+        }
+        else if (mode == Microsoft.Win32.PowerModes.Resume)
+        {
+            AgentLog.Info(LogCode.Power, "WAKE: PC resumed");
+        }
+    }
+
+    // End time for the open segment when uploading: now, unless the loop has
+    // not sampled for a while (just resumed, clock changed), then the last sample.
+    private DateTime FlushEnd()
+    {
+        var now = AgentClock.UtcNow;
+        if (!_haveLastSample) return now;
+        var limit = TimeSpan.FromSeconds(3 * Math.Max(1, _policy.Current.SampleIntervalSec));
+        var since = now - _lastSampleWall;
+        return since < TimeSpan.Zero || since > limit ? _lastSampleWall : now;
     }
 
     private void CloseSegment(DateTime end)
     {
         if (_current is null) return;
+        if (end < _current.Start) end = _current.Start; // clock moved backwards
         var dur = Math.Max(1, (int)Math.Round((end - _current.Start).TotalSeconds));
         _buffer.Add(new Event
         {
@@ -561,7 +643,7 @@ internal sealed class Agent
     public async Task Flush()
     {
         if (Mode == DeviceMode.Retired) { _current = null; _buffer.Clear(); return; }
-        CloseSegment(DateTime.UtcNow);
+        CloseSegment(FlushEnd());
         if (!HasToken || Mode == DeviceMode.Disabled)
         {
             // Not enrolled yet (A1), re-enrolling or disabled (A2): keep everything

@@ -178,6 +178,8 @@ internal static class LogCode
     public const string ScreenshotCaptureFailed = "SCREENSHOT_CAPTURE_FAILED";
     public const string ScreenshotUploadFailed = "SCREENSHOT_UPLOAD_FAILED";
     public const string WorkTrackerFailed = "WORKTRACKER_FAILED";
+    public const string Power = "POWER";
+    public const string ActivityGap = "ACTIVITY_GAP";
     public const string LoopError = "LOOP_ERROR";
     public const string LoopRestarted = "LOOP_RESTARTED";
     // Network failure kinds (A5), from AgentNetworkException.Code.
