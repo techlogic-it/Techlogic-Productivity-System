@@ -25,6 +25,7 @@ import { handleHealthChange, runAlertChecks } from './lib/alerts.js';
 import { installAlertLifecycle, runAlertDispatch, runAlertDigest } from './lib/alert-lifecycle.js';
 import { runScreenshotRetention } from './lib/screenshots.js';
 import { runDiagnosticsRetention } from './lib/diagnostics.js';
+import { runCanaryCheck } from './lib/canary.js';
 import { markGapDayDirty } from './lib/data-gaps.js';
 import { runOpsSummary } from './lib/ops-summary.js';
 import { checkReadiness } from './lib/readiness.js';
@@ -108,6 +109,7 @@ app.listen(PORT, () => {
   schedule('retention', 24 * 3600_000, 15_000, async () => ({ ...(await runMonitoringRetention()), jobRuns: await pruneJobRuns(), rollupSweep: await enqueueWindow() }));
   schedule('screenshot-retention', 24 * 3600_000, 20_000, () => runScreenshotRetention());
   schedule('diagnostics-retention', 24 * 3600_000, 25_000, () => runDiagnosticsRetention()); // I4
+  schedule('canary', 5 * 60_000, 50_000, () => runCanaryCheck()); // D8
   // Digests: runDigests sends each company's daily/weekly digest once, at its local send hour.
   schedule('digests', 15 * 60_000, 60_000, () => runDigests());
   // Liveness (D2) then alerts (E2 checks, E3 dispatch and digest), every 5 min.
