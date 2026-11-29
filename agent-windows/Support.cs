@@ -165,6 +165,14 @@ internal sealed class Policy
 }
 
 // Offline spool: JSONL, one event per line, idempotent on retry (UUID per event).
+// A9: one line of agent.quarantine.jsonl.
+internal sealed class QuarantinedEvent
+{
+    public string quarantinedAt { get; set; } = "";
+    public string reason { get; set; } = "";
+    public Event? ev { get; set; }
+}
+
 // All access is serialised (A10: the capture loop and the session-end
 // handler run on different threads).
 internal static class Spool
