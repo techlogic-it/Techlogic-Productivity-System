@@ -195,7 +195,8 @@ internal sealed class WorkTrackerForm : Form
         _runningPanel.Resize += (_, __) => ResizeRunningRows();
         // Never actually let the user close the widget — it's meant to stay
         // running alongside the background tracker. Minimise instead.
-        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        // The user's X only hides the widget; a policy change (A6) really closes it.
+        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing && !_allowClose) { e.Cancel = true; Hide(); } };
     }
 
     // Sizes the window from what the header/fields/status bar actually render
@@ -413,6 +414,22 @@ internal sealed class WorkTrackerForm : Form
         if (ProductivityAgent.Capture.GetIdleSeconds() < IdleAutoStopSec) return;
         _autoStopping = true;
         _ = AutoStopIdleTasks();
+    }
+
+    private bool _allowClose;
+
+    // A6: the work tracker was turned off in the portal. Stop and save every
+    // running task (the server records the end time), then close for real.
+    public async Task<int> StopAllAndClose()
+    {
+        var stopped = 0;
+        foreach (var row in _running.ToList())
+        {
+            if (await StopSession(row)) stopped++;
+        }
+        _allowClose = true;
+        Close();
+        return stopped;
     }
 
     private async Task AutoStopIdleTasks()

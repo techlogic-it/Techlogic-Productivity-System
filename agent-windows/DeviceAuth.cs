@@ -17,7 +17,7 @@ internal sealed class DeviceAuth
     public static readonly TimeSpan MinReEnrolInterval = Scaled(TimeSpan.FromMinutes(15));
 
     // Debug builds only: AGENT_TEST_TIME_SCALE=0.01 shrinks these waits for tests.
-    private static TimeSpan Scaled(TimeSpan t)
+    internal static TimeSpan Scaled(TimeSpan t)
     {
 #if DEBUG
         if (double.TryParse(Environment.GetEnvironmentVariable("AGENT_TEST_TIME_SCALE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f) && f > 0)

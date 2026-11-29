@@ -173,6 +173,8 @@ internal static class Program
     //   device disabled -> probe /config every 15 min until it is accepted again
     //   device retired  -> stay idle
     // Never throws except on cancellation.
+    internal static readonly TimeSpan PolicyRefreshInterval = DeviceAuth.Scaled(TimeSpan.FromMinutes(10));
+
     private static async Task ManageConnection(Config cfg, AgentState state, Identity id, PolicyHolder policy, DeviceAuth auth, CancellationToken token)
     {
         var attempt = 0;
@@ -197,16 +199,26 @@ internal static class Program
                     var needsEnrol = string.IsNullOrEmpty(state.AgentToken);
                     await EnsureEnrolled(cfg, state, id);
                     if (needsEnrol) policyLoaded = false; // new token: always re-read policy
-                    if (!policyLoaded || auth.Mode == DeviceMode.Disabled)
+                    // A6: fetched on every pass, i.e. every 10 minutes while healthy,
+                    // so portal changes reach the PC without a sign-out. A failed
+                    // refresh keeps the current policy.
+                    if (!string.IsNullOrEmpty(state.AgentToken))
                     {
                         var fetched = await FetchPolicy(cfg, state, auth);
                         if (fetched is not null)
                         {
-                            policy.Set(fetched);
-                            state.LastPolicy = fetched;
-                            TrySaveState(cfg, state);
+                            var before = policy.Current.Describe();
+                            var after = fetched.Describe();
                             if (!policyLoaded)
-                                AgentLog.Info(LogCode.Policy, $"policy applied{(attempt > 0 ? $" after {attempt + 1} attempts" : "")}: {fetched.Describe()}");
+                                AgentLog.Info(LogCode.Policy, $"policy applied{(attempt > 0 ? $" after {attempt + 1} attempts" : "")}: {after}");
+                            else if (before != after)
+                                AgentLog.Info(LogCode.Policy, $"policy changed: {after} (was: {before})");
+                            if (!policyLoaded || before != after)
+                            {
+                                policy.Set(fetched);
+                                state.LastPolicy = fetched;
+                                TrySaveState(cfg, state);
+                            }
                             policyLoaded = true;
                         }
                     }
@@ -217,9 +229,9 @@ internal static class Program
                 if (ok)
                 {
                     attempt = 0;
-                    // Healthy: sleep until DeviceAuth wakes us (or re-check hourly).
-                    // Disabled: probe again in 15 min.
-                    wait = auth.Mode == DeviceMode.Disabled ? DeviceAuth.DisabledProbeInterval : TimeSpan.FromHours(1);
+                    // Healthy: refresh the policy in 10 min (A6), or sooner if
+                    // DeviceAuth wakes us. Disabled: probe again in 15 min.
+                    wait = auth.Mode == DeviceMode.Disabled ? DeviceAuth.DisabledProbeInterval : PolicyRefreshInterval;
                 }
                 else if (auth.Mode == DeviceMode.Disabled)
                 {
@@ -528,14 +540,40 @@ internal sealed class AgentAppContext : ApplicationContext
         Apply(policy.Current);
     }
 
+    // A6: open or close the widget whenever the policy changes. Closing it never
+    // ends the agent (capture keeps running without the widget).
     private void Apply(Policy p)
     {
-        if (!p.WorkTrackerEnabled || _widget is not null) return;
+        if (!p.WorkTrackerEnabled)
+        {
+            if (_widget is { } w && !_closingWidget)
+            {
+                _closingWidget = true;
+                AgentLog.Info(LogCode.Startup, "work tracker disabled by policy: stopping running tasks and closing the widget");
+                _ = CloseWidget(w);
+            }
+            return;
+        }
+        if (_widget is not null) return;
         if (string.IsNullOrEmpty(_state.AgentToken)) return; // shown when the token arrives with the next policy
         AgentLog.Info(LogCode.Startup, "showing work-tracker widget");
-        _widget = new WorkTrackerForm(_cfg, _state, _id);
-        _widget.FormClosed += (_, __) => ExitThread();
-        _widget.Show();
+        var widget = new WorkTrackerForm(_cfg, _state, _id);
+        widget.FormClosed += (_, __) => { if (ReferenceEquals(_widget, widget)) _widget = null; };
+        _widget = widget;
+        widget.Show();
+    }
+
+    private bool _closingWidget;
+
+    private async Task CloseWidget(WorkTrackerForm w)
+    {
+        try
+        {
+            var stopped = await w.StopAllAndClose();
+            AgentLog.Info(LogCode.Startup, $"widget closed, {stopped} running task(s) stopped and saved");
+        }
+        catch (Exception ex) { AgentLog.Warn(LogCode.WorkTrackerFailed, "could not close the widget cleanly", ex); }
+        finally { _closingWidget = false; }
     }
 
     protected override void Dispose(bool disposing)
