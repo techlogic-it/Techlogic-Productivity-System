@@ -31,6 +31,9 @@ export default function TeamOverrides({ orgId, q, company }) {
 
   const companyHours = `${company.officeStart}–${company.officeEnd}, ${daysText(company.workingDays)}`;
   const companyShots = company.screenshotsEnabled ? 'on' : 'off';
+  const companyTitles = company.collectWindowTitles === false ? 'off' : 'on';
+  const tri = (v) => (v === true ? 'on' : v === false ? 'off' : 'inherit');
+  const fromTri = (v) => (v === 'on' ? true : v === 'off' ? false : null);
 
   const startEdit = (g) => {
     setError(''); setMsg('');
@@ -41,6 +44,7 @@ export default function TeamOverrides({ orgId, q, company }) {
       officeEnd: g.officeEnd || company.officeEnd,
       workingDays: g.workingDays || company.workingDays,
       screenshots: g.screenshotsEnabled === true ? 'on' : g.screenshotsEnabled === false ? 'off' : 'inherit',
+      titles: tri(g.collectWindowTitles),
     });
   };
 
@@ -55,6 +59,7 @@ export default function TeamOverrides({ orgId, q, company }) {
     const body = { organisationId: q ? orgId : undefined };
     if (form.customHours) Object.assign(body, { officeStart: form.officeStart, officeEnd: form.officeEnd, workingDays: form.workingDays });
     else body.useCompanyHours = true;
+    body.collectWindowTitles = fromTri(form.titles); // H5
     if (company.screenshotsAvailable) body.screenshotsEnabled = form.screenshots === 'on' ? true : form.screenshots === 'off' ? false : null;
     try {
       await portalApi.put(`/monitoring/group-settings/${editId}${q}`, body);
@@ -84,6 +89,9 @@ export default function TeamOverrides({ orgId, q, company }) {
                   <div className="text-xs text-gray-500">
                     Screenshots: {shots ? <span className={`font-medium ${shots === 'on' ? 'text-teal-700' : 'text-gray-700'}`}>{shots} for this team</span> : <>same as company ({companyShots})</>}
                   </div>
+                  <div className="text-xs text-gray-500">
+                    Window titles: {tri(g.collectWindowTitles) !== 'inherit' ? <span className="font-medium text-gray-700">{tri(g.collectWindowTitles)} for this team</span> : <>same as company ({companyTitles})</>}
+                  </div>
                 </div>
                 {!editing && <button onClick={() => startEdit(g)} className="text-xs text-teal-700 hover:underline">Edit</button>}
               </div>
@@ -110,6 +118,15 @@ export default function TeamOverrides({ orgId, q, company }) {
                       </div>
                     </div>
                   )}
+
+                  <div className="mb-3">
+                    <label className="block text-xs text-gray-500 mb-1">Window titles for this team</label>
+                    <select value={form.titles} onChange={(e) => setForm((f) => ({ ...f, titles: e.target.value }))} className={field}>
+                      <option value="inherit">Same as company ({companyTitles})</option>
+                      <option value="on">Record</option>
+                      <option value="off">Do not record</option>
+                    </select>
+                  </div>
 
                   {company.screenshotsAvailable && (
                     <div className="mb-3">

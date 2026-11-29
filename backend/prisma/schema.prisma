@@ -135,6 +135,7 @@ model Group {
   officeEnd          String?
   workingDays        String?
   screenshotsEnabled Boolean?
+  collectWindowTitles Boolean? // H5: null = follow the company
 
   portalUsers PortalUser[]
   employees   MonitoredEmployee[]
@@ -850,6 +851,11 @@ model MonitoringSetting {
   // keywords is in front.
   screenshotExcludedApps     String?
   screenshotExcludedKeywords String?
+  // H5: collect window titles for this company (a team can override). The
+  // deployment-wide MON_COLLECT_WINDOW_TITLES=false still turns them off for all.
+  collectWindowTitles Boolean @default(true)
+  // H5/A12: show the notification-area icon on monitored PCs (transparency).
+  showTrayIcon        Boolean @default(true)
   // Desktop work-tracker widget (pick a client, start/stop timed tasks). Off by
   // default — some companies only want silent passive monitoring and never
   // asked for an on-screen widget appearing on staff PCs. Independent of

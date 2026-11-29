@@ -99,6 +99,17 @@ export default function PortalSettings() {
       setS(data); setMsg('Saved');
     } catch (e) { setError(e.response?.data?.error || 'Failed to save'); }
   };
+  const savePrivacy = async () => {
+    setMsg(''); setError('');
+    try {
+      const { data } = await portalApi.put(`/monitoring/settings${q}`, {
+        organisationId: orgId || undefined,
+        collectWindowTitles: s.collectWindowTitles !== false,
+        showTrayIcon: s.showTrayIcon !== false,
+      });
+      setS(data); setMsg('Saved');
+    } catch (e) { setError(e.response?.data?.error || 'Failed to save'); }
+  };
   const saveWorkTracker = async () => {
     setMsg(''); setError('');
     try {
@@ -301,6 +312,25 @@ export default function PortalSettings() {
                 </div>
               </>
             )}
+          </Card>
+
+          <Card title="Privacy and transparency" subtitle="What is recorded about window contents, and whether staff can see monitoring is on.">
+            <label className="flex items-center gap-2 text-sm text-gray-700 mb-2">
+              <input type="checkbox" checked={s.collectWindowTitles !== false} onChange={(e) => setS({ ...s, collectWindowTitles: e.target.checked })} />
+              Record window titles (e.g. document names, web page titles)
+            </label>
+            <p className="text-xs text-gray-400 mb-3">Off: only the app name is recorded. Titles already received are kept until normal deletion (90 days). Teams can override this below.</p>
+            <label className="flex items-center gap-2 text-sm text-gray-700 mb-2">
+              <input type="checkbox" checked={s.showTrayIcon !== false} onChange={(e) => setS({ ...s, showTrayIcon: e.target.checked })} />
+              Show the monitoring icon in the Windows notification area
+            </label>
+            <p className="text-xs text-gray-400 mb-3">Recommended under UK GDPR so staff can see monitoring is active. Templates for the staff notice, DPIA and retention statement are in the provider's documentation pack.</p>
+            <p className="text-xs text-gray-400 mb-4">Applies within 15 minutes on each PC.</p>
+            <div className="flex items-center gap-3">
+              <button onClick={savePrivacy} className="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm">Save</button>
+              {msg && <span className="text-green-600 text-sm">{msg}</span>}
+              {error && <span className="text-red-600 text-sm">{error}</span>}
+            </div>
           </Card>
 
           <Card title="Team settings" subtitle="Give a team its own office hours or screenshot setting. Anything you leave alone follows the company settings above.">
