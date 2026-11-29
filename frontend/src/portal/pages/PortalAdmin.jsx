@@ -94,6 +94,7 @@ export default function PortalAdmin() {
         seatLimit: o.seatLimit ?? '',
         pricePerSeat: o.pricePerSeat ?? '', flatMonthlyFee: o.flatMonthlyFee ?? '',
         renewalDate: o.renewalDate ? o.renewalDate.slice(0, 10) : '',
+        accountOwnerEmail: o.accountOwnerEmail || '',
       });
       setDetailsMsg('');
     }
@@ -410,6 +411,12 @@ export default function PortalAdmin() {
             <span className="block text-xs text-gray-500 mb-1">Contact phone</span>
             <input value={details.contactPhone} onChange={(e) => setDetails({ ...details, contactPhone: e.target.value })} className={`${input} w-full`} />
           </label>
+          {canManageSeats && (
+            <label className="block col-span-2">
+              <span className="block text-xs text-gray-500 mb-1">Techlogic account owner email (gets this company's seat alerts; blank = the shared accounts address)</span>
+              <input value={details.accountOwnerEmail || ''} onChange={(e) => setDetails({ ...details, accountOwnerEmail: e.target.value })} className={`${input} w-72`} />
+            </label>
+          )}
           {canManageSeats && (
             <label className="block col-span-2 border-t border-gray-100 pt-3 mt-1">
               <span className="block text-xs text-gray-500 mb-1">Licence — max monitored users (seats). Blank = unlimited. New users beyond this aren't monitored until a seat is freed.</span>

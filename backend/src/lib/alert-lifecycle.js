@@ -15,7 +15,7 @@
 //    09:00 company time as one email.
 
 import prisma from '../prisma.js';
-import { DEFAULT_RULES, rulesFor, notifyAlert, setDispatcher, setResolvedHandler, alertContext, resolveRecipients } from './alerts.js';
+import { DEFAULT_RULES, rulesFor, notifyAlert, setDispatcher, setResolvedHandler, alertContext, alertRecipientEmails } from './alerts.js';
 import { renderSummary } from './alert-templates.js';
 import { sendEmail } from './email.js';
 import { getMonitoringSettings } from './monitoring-rollup.js';
@@ -45,10 +45,12 @@ async function logEmail(organisationId, kind, alertCount, now) {
   await prisma.alertEmailLog.create({ data: { organisationId, kind, alertCount, at: now } });
 }
 
+// E4: same recipients as the individual emails (roles, departments, opt-outs).
 async function summaryRecipients(organisationId, alerts) {
   const rules = await rulesFor(organisationId);
-  const admins = (await prisma.portalUser.findMany({ where: { organisationId, role: 'ORG_ADMIN', isActive: true }, select: { email: true } })).map((r) => r.email);
-  return [...new Set(alerts.flatMap((a) => resolveRecipients(rules[a.type] || { recipients: ['admins'] }, { admins })))];
+  const out = new Set();
+  for (const a of alerts) for (const e of await alertRecipientEmails(a, rules[a.type] || { recipients: ['admins'], roles: ['ORG_ADMIN'] })) out.add(e);
+  return [...out];
 }
 
 async function sendSummary(organisationId, alerts, now, kind = 'summary') {

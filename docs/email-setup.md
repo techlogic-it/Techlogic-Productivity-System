@@ -45,8 +45,11 @@ Recommended (open decision in the plan): a dedicated subdomain `alerts.techlogic
 
 | Variable | Used for |
 |---|---|
+| `PROVIDER_ALERT_EMAIL` | E4: Techlogic support distribution address for the rules marked support, for every company. Takes priority over `TECHLOGIC_SUPPORT_EMAIL` |
 | `TECHLOGIC_SUPPORT_EMAIL` | Techlogic support copy of AGENT_SILENT, AGENT_NEVER_REPORTED, STORAGE_FAILURE, AGENT_OUTDATED, COMPANY_COVERAGE_LOW; also the support address shown in emails (`SUPPORT_EMAIL` overrides that) |
 | `TECHLOGIC_ACCOUNTS_EMAIL` | Account owner copy of SEAT_LIMIT_NEAR and SEAT_LIMIT_REACHED |
 | `TECHLOGIC_ONCALL_EMAIL` | PLATFORM_INCIDENT (falls back to the support address) |
 
-Company admins (active ORG_ADMIN portal users) get the company's alerts. Companies can turn rules off, change thresholds and add extra recipients through `GET/PUT /api/portal/monitoring/alert-rules`; PLATFORM_INCIDENT cannot be changed.
+**Recipients and preferences (E4).** Per company and rule, the admin picks which roles get it (Admins, Managers, Department managers; a department manager only hears about PCs and people in their own department) plus extra addresses, on the portal's **Notifications** page. Each user can turn off non-critical rules there, or with the one-click link in every alert email (signed with `UNSUBSCRIBE_SECRET`, else `PORTAL_JWT_SECRET`). Critical rules (AGENT_SILENT, AGENT_NEVER_REPORTED, SEAT_LIMIT_REACHED, STORAGE_FAILURE, PLATFORM_INCIDENT) cannot be turned off. Each company can have its own Techlogic account owner address (Companies, Company details), used instead of `TECHLOGIC_ACCOUNTS_EMAIL`.
+
+By default, company admins (active ORG_ADMIN portal users) get the company's alerts. Companies can turn rules off, change thresholds and add extra recipients through `GET/PUT /api/portal/monitoring/alert-rules`; PLATFORM_INCIDENT cannot be changed.

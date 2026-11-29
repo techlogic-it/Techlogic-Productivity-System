@@ -232,6 +232,12 @@ router.patch(
       data.name = name;
     }
     // Seat limit (licensing) is provider-only; org admins can't change their own.
+    // E4: the Techlogic account owner is set by Techlogic staff only.
+    if (req.body?.accountOwnerEmail !== undefined && (req.portalUser.role === 'PROVIDER_ADMIN' || req.portalUser.role === 'PROVIDER_SUPPORT')) {
+      const v = String(req.body.accountOwnerEmail || '').trim().toLowerCase();
+      if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return res.status(400).json({ error: 'accountOwnerEmail is not a valid email address' });
+      data.accountOwnerEmail = v || null;
+    }
     if (req.body?.seatLimit !== undefined && (req.portalUser.role === 'PROVIDER_ADMIN' || req.portalUser.role === 'PROVIDER_SUPPORT')) {
       const raw = req.body.seatLimit;
       const n = raw === null || raw === '' ? null : Number(raw);

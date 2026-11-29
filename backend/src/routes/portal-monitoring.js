@@ -30,6 +30,7 @@ import { isOutdated, CURRENT_AGENT_VERSION } from '../lib/gap-report.js';
 import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, GAP_LABEL } from '../lib/data-gaps.js';
 import { validateSnooze, REASON_LABEL, ukBankHolidays, HOLIDAY_CALENDARS } from '../lib/snooze.js';
 import { coverageOverview } from '../lib/coverage.js';
+import { parseRoles } from '../lib/notification-prefs.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -1256,15 +1257,17 @@ router.put(
     if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
     if (!DEFAULT_RULES[type]) return res.status(404).json({ error: 'Unknown alert rule' });
     if (DEFAULT_RULES[type].locked) return res.status(403).json({ error: 'This rule is managed by Techlogic' });
-    const { enabled, threshold, extraRecipients } = req.body || {};
+    const { enabled, threshold, extraRecipients, roles } = req.body || {};
     const data = {
+      // E4: roles that get this rule; [] or '' resets to the default.
+      ...(roles !== undefined ? { roles: parseRoles(roles).join(',') || null } : {}),
       ...(enabled !== undefined ? { enabled: !!enabled } : {}),
       ...(threshold && typeof threshold === 'object' ? { threshold } : {}),
       ...(extraRecipients !== undefined ? { extraRecipients: String(extraRecipients || '').slice(0, 1000) } : {}),
     };
     await prisma.alertRule.upsert({
       where: { organisationId_type: { organisationId: orgId, type } },
-      create: { organisationId: orgId, type, enabled: data.enabled ?? true, threshold: data.threshold, extraRecipients: data.extraRecipients },
+      create: { organisationId: orgId, type, enabled: data.enabled ?? true, threshold: data.threshold, extraRecipients: data.extraRecipients, roles: data.roles },
       update: data,
     });
     res.json((await rulesFor(orgId))[type]);

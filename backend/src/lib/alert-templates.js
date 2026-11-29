@@ -143,6 +143,7 @@ export function renderAlert(type, ctx) {
     ...(m.steps.length ? ['What to do:', ...m.steps.map((s, i) => `${i + 1}. ${s}`), ''] : []),
     ...(url ? [`${m.button[0]}: ${url}`, ''] : []),
     `Need help? Reply to this email or contact Techlogic support at ${SUPPORT}.`,
+    ...(ctx.unsubscribeUrl ? ['', `Stop emails for this alert type: ${ctx.unsubscribeUrl}`] : []), // E4
   ].join('\n');
 
   const html = `<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f8;font-family:Segoe UI,Arial,sans-serif;color:#1f2937">
@@ -156,6 +157,7 @@ ${m.cause ? `<p style="margin:0 0 16px;font-size:14px"><strong>Likely cause:</st
 ${m.steps.length ? `<p style="margin:0 0 6px;font-size:14px"><strong>What to do</strong></p><ol style="margin:0 0 20px;padding-left:20px;font-size:14px;line-height:1.6">${m.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
 ${url ? `<p style="margin:0 0 20px"><a href="${esc(url)}" style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:6px;font-size:14px">${esc(m.button[0])}</a></p>` : ''}
 <p style="margin:0;font-size:12px;color:#6b7280">Need help? Reply to this email or contact Techlogic support at <a href="mailto:${esc(SUPPORT)}" style="color:#0f766e">${esc(SUPPORT)}</a>.</p>
+${ctx.unsubscribeUrl ? `<p style="margin:8px 0 0;font-size:12px;color:#6b7280"><a href="${esc(ctx.unsubscribeUrl)}" style="color:#6b7280">Stop emails for this alert type</a>. You can turn it back on under Notifications in the portal.</p>` : ''}
 </td></tr></table></td></tr></table></body></html>`;
 
   return { subject, text, html };

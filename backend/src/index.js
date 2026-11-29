@@ -11,6 +11,7 @@ import portalAuthRouter from './routes/portal-auth.js';
 import orgsRouter from './routes/orgs.js';
 import portalMonitoringRouter from './routes/portal-monitoring.js';
 import portalWorkRouter from './routes/portal-work.js';
+import portalNotificationsRouter from './routes/portal-notifications.js';
 import { runMonitoringRollup, runMonitoringRetention } from './lib/monitoring-rollup.js';
 import { runDigests } from './lib/digests.js';
 import { runNotMonitoredAlerts } from './lib/not-monitored.js';
@@ -50,6 +51,7 @@ app.use('/api/monitoring', workSessionsRouter);
 // Portal (dashboard) plane — email+password JWT.
 app.use('/api/portal/auth', portalAuthRouter);
 app.use('/api/portal/orgs', orgsRouter);
+app.use('/api/portal/notifications', portalNotificationsRouter); // E4
 app.use('/api/portal/monitoring', portalMonitoringRouter);
 app.use('/api/portal/monitoring', portalWorkRouter);
 
