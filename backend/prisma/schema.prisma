@@ -920,3 +920,17 @@ model EmailLog {
   @@index([providerMessageId])
   @@index([organisationId, createdAt])
 }
+
+// E8: an address that hard-bounced (or is invalid). Shown on the company's
+// Notifications page until an admin fixes it and clears the flag.
+model EmailBounce {
+  id             String    @id @default(uuid())
+  email          String    @unique
+  organisationId String?
+  reason         String?
+  flaggedAt      DateTime
+  clearedAt      DateTime?
+  clearedBy      String?
+
+  @@index([organisationId])
+}

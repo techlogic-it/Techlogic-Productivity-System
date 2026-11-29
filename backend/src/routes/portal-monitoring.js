@@ -37,6 +37,7 @@ import { attendanceForDay } from '../lib/attendance.js';
 import { attendanceRows, attendanceCsv } from '../lib/attendance-report.js';
 import { presenceBoard, latestEventByEmployee, classifierFor } from '../lib/presence.js';
 import { validateRange, startRecompute, runWithProgress } from '../lib/recompute.js';
+import { bouncesForCompany } from '../lib/email-events.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -1425,6 +1426,31 @@ router.get(
     const orgs = new Map((await prisma.organisation.findMany({ where: { id: { in: orgIds } }, select: { id: true, name: true } })).map((o) => [o.id, o.name]));
     await logAccess(u, 'VIEW_EMAIL_LOG', { meta: { q: q || undefined, status: req.query.status || undefined } });
     res.json(rows.map((r) => ({ ...r, organisationName: orgs.get(r.organisationId) ?? null })));
+  }),
+);
+
+// E8: addresses that are bouncing, for the company's Notifications page.
+router.get(
+  '/email-bounces',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    res.json(await bouncesForCompany(orgId));
+  }),
+);
+
+// E8: clear a flag once the address is fixed (sending resumes normally).
+router.post(
+  '/email-bounces/:id/clear',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const visible = (await bouncesForCompany(orgId)).some((b) => b.id === req.params.id);
+    if (!visible) return res.status(404).json({ error: 'Not found' });
+    await prisma.emailBounce.update({ where: { id: req.params.id }, data: { clearedAt: new Date(), clearedBy: req.portalUser.id } });
+    res.json({ ok: true });
   }),
 );
 
