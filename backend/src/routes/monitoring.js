@@ -12,6 +12,7 @@ import { effectiveScreenshotsEnabled, getMonitoringSettings } from '../lib/monit
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents } from '../lib/activity-events.js';
+import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
 import { dirtyKeys, enqueue as enqueueRollup, cached } from '../lib/rollup-queue.js';
 
 const appCatalogue = cached(60_000, () => prisma.monitoredApp.findMany());
@@ -56,7 +57,7 @@ const AGENT_POLICY = {
 // to â€” no Microsoft Entra anywhere. The legacy global `enrollmentSecret` path is
 // kept for the internal Scenario-B build (organisation stays null).
 router.post('/enroll', asyncHandler(async (req, res) => {
-  const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion, previousDeviceId } =
+  const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion, previousDeviceId, machineHash } =
     req.body || {};
 
   if (!deviceName) {
@@ -109,6 +110,27 @@ router.post('/enroll', asyncHandler(async (req, res) => {
     return res.status(201).json({ deviceId: device.id, agentToken: token, policy: await policyForDevice(device) });
   }
 
+  // G3: same physical PC (reinstall, lost state, another Windows user):
+  // reuse its record and add a token for this agent, leaving other users'
+  // agents on the same PC enrolled.
+  const machineId = organisationId ? machineIdFor(organisationId, machineHash) : null;
+  const samePc = !existing && machineId
+    ? await prisma.monitoredDevice.findUnique({ where: { organisationId_machineId: { organisationId, machineId } } })
+    : null;
+  if (samePc && samePc.status !== 'RETIRED') {
+    const reopen = samePc.status === 'DISABLED' && samePc.disabledReason === 'UNINSTALLED'; // reinstalled after an uninstall
+    await prisma.$transaction([
+      prisma.monitoredDeviceToken.create({ data: { deviceId: samePc.id, tokenHash } }),
+      prisma.monitoredDevice.update({
+        where: { id: samePc.id },
+        data: { deviceName, agentVersion, reenrolRequestedAt: null, ...(reopen ? { status: 'ACTIVE', disabledReason: null } : {}) },
+      }),
+    ]);
+    await pruneDeviceTokens(samePc.id);
+    console.info(`[monitoring] enrolment reused device ${samePc.id} (same machine)`);
+    return res.status(201).json({ deviceId: samePc.id, agentToken: token, policy: await policyForDevice(samePc) });
+  }
+
   const device = existing
     ? await prisma.monitoredDevice.update({
         where: { id: existing.id },
@@ -118,7 +140,7 @@ router.post('/enroll', asyncHandler(async (req, res) => {
         },
       })
     : await prisma.monitoredDevice.create({
-        data: { deviceName, entraDeviceId, azureTenantId, agentVersion, agentTokenHash: tokenHash, organisationId, defaultGroupId },
+        data: { deviceName, entraDeviceId, azureTenantId, agentVersion, agentTokenHash: tokenHash, organisationId, defaultGroupId, machineId },
       });
 
   // Token is returned exactly once; it cannot be recovered later.

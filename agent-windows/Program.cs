@@ -457,6 +457,9 @@ internal static class Program
             // G5: after "Force re-enrol" the server gives this record back
             // instead of creating a new device. Ignored otherwise.
             previousDeviceId = state.DeviceId,
+            // G3: stable id of this physical PC, so a reinstall or another
+            // Windows user reuses the same device record.
+            machineHash = Identity.MachineHash(),
         });
         HttpResponseMessage response;
         try
@@ -1389,6 +1392,21 @@ internal sealed record Identity(string LocalAccountKey, string DisplayName, stri
         catch { sid = Environment.UserName; }
         var display = string.IsNullOrWhiteSpace(Environment.UserName) ? sid : Environment.UserName;
         return new Identity(sid, display, Environment.MachineName);
+    }
+
+    // G3: sha256 of the Windows MachineGuid (stable across reinstalls and
+    // users; the GUID itself never leaves the PC). Null if unreadable.
+    public static string? MachineHash()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64)
+                .OpenSubKey(@"SOFTWARE\Microsoft\Cryptography");
+            if (key?.GetValue("MachineGuid") is not string guid || guid.Length == 0) return null;
+            var bytes = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("techlogic-productivity|" + guid.ToLowerInvariant()));
+            return Convert.ToHexString(bytes).ToLowerInvariant();
+        }
+        catch { return null; }
     }
 }
 
