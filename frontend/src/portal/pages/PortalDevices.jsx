@@ -70,9 +70,31 @@ export default function PortalDevices() {
   };
 
   const setStatus = async (d, status) => {
-    if (status === 'DISABLED' && !window.confirm(`Retire "${d.deviceName}"? It drops out of the active list and stops counting toward licences. Its history is kept.`)) return;
+    if (status === 'DISABLED' && !window.confirm([
+      `Retire "${d.deviceName}"?`,
+      '',
+      '- The agent on this PC stops recording and uploading straight away.',
+      '- It checks back every 15 minutes, so Restore brings it back without touching the PC.',
+      '- It drops out of the active list and stops counting toward licences.',
+      '- History is kept. This does not uninstall the agent.',
+    ].join('\n'))) return;
+    if (status === 'ACTIVE' && !window.confirm(`Restore "${d.deviceName}"? The agent resumes recording within 15 minutes.`)) return;
     try { await portalApi.patch(`/monitoring/devices/${d.id}`, { status }); load(); }
     catch (e) { alert(e.response?.data?.error || 'Could not update the device.'); }
+  };
+  // G5: replaces "Rotate token". The agent re-enrols itself with its company
+  // key onto this same device record; no token is shown to anyone.
+  const forceReenrol = async (d) => {
+    if (!window.confirm([
+      `Force re-enrol "${d.deviceName}"?`,
+      '',
+      '- Its current agent token stops working immediately.',
+      '- The agent re-enrols itself with the company key, usually within 2 minutes, and keeps this device record and its history.',
+      '- Nothing is lost: activity recorded meanwhile is uploaded after re-enrolment.',
+      '- Use this if you think the token was copied, or support asks you to.',
+    ].join('\n'))) return;
+    try { await portalApi.patch(`/monitoring/devices/${d.id}`, { forceReenrol: true }); load(); }
+    catch (e) { alert(e.response?.data?.error || 'Could not force re-enrol.'); }
   };
   const rename = async (d) => {
     const name = window.prompt('Device name', d.deviceName);
@@ -162,6 +184,11 @@ export default function PortalDevices() {
                       {!isReadOnly && (
                         <>
                           <button onClick={() => rename(d)} className="text-xs text-gray-600 hover:underline mr-3">Rename</button>
+                          {d.status === 'ACTIVE' && (
+                            d.reenrolRequestedAt
+                              ? <span className="text-xs text-amber-600 mr-3" title="Waiting for the agent to re-enrol">Re-enrolling…</span>
+                              : <button onClick={() => forceReenrol(d)} className="text-xs text-gray-600 hover:underline mr-3">Force re-enrol</button>
+                          )}
                           {d.status === 'ACTIVE'
                             ? <button onClick={() => setStatus(d, 'DISABLED')} className="text-xs text-red-600 hover:underline">Retire</button>
                             : <button onClick={() => setStatus(d, 'ACTIVE')} className="text-xs text-teal-700 hover:underline">Restore</button>}

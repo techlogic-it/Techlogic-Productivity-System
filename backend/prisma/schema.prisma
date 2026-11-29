@@ -230,6 +230,12 @@ model NotMonitoredLog {
   @@index([organisationId, resolvedAt, lastSeenAt])
 }
 
+enum DeviceDisabledReason {
+  BY_ADMIN
+  PERSON_REMOVED
+  UNINSTALLED
+}
+
 enum DeactivationReason {
   UNINSTALLED
   REMOVED_BY_ADMIN
@@ -263,6 +269,12 @@ model MonitoredDevice {
   entraDeviceId  String?           @unique
   azureTenantId  String?
   status         AgentDeviceStatus @default(ACTIVE)
+  // Why status is DISABLED (G5), so re-enabling a person can restore the
+  // device that removing them disabled, and nothing else.
+  disabledReason DeviceDisabledReason?
+  // Set by "Force re-enrol" (G5): the token is cleared and the agent may
+  // re-enrol onto this same record with its enrolment key.
+  reenrolRequestedAt DateTime?
   agentVersion   String?
   // Only the SHA-256 hash of the agent token is stored, never the token itself.
   agentTokenHash String?           @unique
