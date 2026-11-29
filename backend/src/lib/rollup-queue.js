@@ -11,14 +11,25 @@ export const WINDOW_DAYS = Number(process.env.MON_ROLLUP_WINDOW_DAYS) || 7;
 
 const dayUtc = (d) => { const x = new Date(d); return new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate())); };
 
-// Pure: distinct (employeeId, UTC day) pairs from activity rows.
-export function dirtyKeys(rows) {
+// Pure: distinct (employeeId, local day) pairs from activity rows (G9: the
+// local date in `timezone`, and the next day too when a row crosses local
+// midnight). summaryDate = UTC midnight of the local date.
+export function dirtyKeys(rows, timezone = 'Europe/London') {
   const seen = new Map();
+  const add = (employeeId, date) => { const d = new Date(`${date}T00:00:00Z`); seen.set(`${employeeId}|${d.toISOString()}`, { employeeId, summaryDate: d }); };
   for (const r of rows) {
-    const day = dayUtc(r.startTime);
-    seen.set(`${r.employeeId}|${day.toISOString()}`, { employeeId: r.employeeId, summaryDate: day });
+    const start = new Date(r.startTime).getTime();
+    const end = r.endTime ? new Date(r.endTime).getTime() : start;
+    add(r.employeeId, localDay(start, timezone));
+    if (end > start) add(r.employeeId, localDay(end - 1, timezone));
   }
   return [...seen.values()];
+}
+
+function localDay(ms, timezone) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms));
+  const v = (t) => parts.find((p) => p.type === t)?.value;
+  return `${v('year')}-${v('month')}-${v('day')}`;
 }
 
 // Upsert keys with queuedAt = now, so a day dirtied again while it is being
@@ -39,15 +50,18 @@ export async function enqueueWindow(organisationId = null, days = WINDOW_DAYS) {
   if (organisationId) {
     return prisma.$executeRaw`
       INSERT INTO "RollupQueue" ("employeeId", "summaryDate", "queuedAt")
-      SELECT DISTINCT e."employeeId", date_trunc('day', e."startTime"), now()
+      SELECT DISTINCT e."employeeId", d.day, now()
       FROM "ActivityEvent" e JOIN "MonitoredEmployee" m ON m.id = e."employeeId"
+      CROSS JOIN LATERAL (VALUES (date_trunc('day', e."startTime") - interval '1 day'), (date_trunc('day', e."startTime")), (date_trunc('day', e."startTime") + interval '1 day')) AS d(day)
       WHERE m."organisationId" = ${organisationId} AND e."startTime" >= ${since}
       ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now()`;
   }
   return prisma.$executeRaw`
     INSERT INTO "RollupQueue" ("employeeId", "summaryDate", "queuedAt")
-    SELECT DISTINCT e."employeeId", date_trunc('day', e."startTime"), now()
-    FROM "ActivityEvent" e WHERE e."startTime" >= ${since}
+    SELECT DISTINCT e."employeeId", d.day, now()
+    FROM "ActivityEvent" e
+    CROSS JOIN LATERAL (VALUES (date_trunc('day', e."startTime") - interval '1 day'), (date_trunc('day', e."startTime")), (date_trunc('day', e."startTime") + interval '1 day')) AS d(day)
+    WHERE e."startTime" >= ${since}
     ON CONFLICT ("employeeId", "summaryDate") DO UPDATE SET "queuedAt" = now()`;
 }
 
