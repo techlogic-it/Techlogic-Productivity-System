@@ -18,6 +18,7 @@ import {
   localTimeInfo,
   aggregateHeatmapBuckets,
   employeesWithNoActivity,
+  localDate,
 } from '../lib/monitoring-rollup.js';
 import { generateAgentToken, hashAgentToken } from '../middleware/agent-auth.js';
 import { sendDigest, emailConfigured } from '../lib/digests.js';
@@ -27,6 +28,7 @@ import { acknowledgeAlert } from '../lib/alert-lifecycle.js';
 import { stateMessage, errorMessage } from '../lib/health-messages.js';
 import { isOutdated, CURRENT_AGENT_VERSION } from '../lib/gap-report.js';
 import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, GAP_LABEL } from '../lib/data-gaps.js';
+import { validateSnooze, REASON_LABEL, ukBankHolidays, HOLIDAY_CALENDARS } from '../lib/snooze.js';
 
 // D5: states that need someone to act.
 const ATTENTION_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -584,7 +586,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const device = await prisma.monitoredDevice.findFirst({
       where: { id: req.params.id, ...deviceWhere(req.portalUser) },
-      select: { id: true, deviceName: true, status: true, agentVersion: true, lastSeenAt: true, health: { select: { ...HEALTH_SELECT, lastErrorMessage: true, osVersion: true, uptimeSec: true, proxyDetected: true } } },
+      select: { id: true, organisationId: true, deviceName: true, status: true, agentVersion: true, lastSeenAt: true, health: { select: { ...HEALTH_SELECT, lastErrorMessage: true, osVersion: true, uptimeSec: true, proxyDetected: true } } },
     });
     if (!device) return res.status(404).json({ error: 'Device not found in your scope' });
     const events = await prisma.deviceHealthEvent.findMany({
@@ -593,7 +595,7 @@ router.get(
       take: 300,
     });
     res.json({
-      device: { id: device.id, deviceName: device.deviceName, agentVersion: device.agentVersion, lastSeenAt: device.lastSeenAt },
+      device: { id: device.id, organisationId: device.organisationId, deviceName: device.deviceName, agentVersion: device.agentVersion, lastSeenAt: device.lastSeenAt },
       health: { ...healthView(device.health, device), lastErrorMessage: device.health?.lastErrorMessage ?? null, osVersion: device.health?.osVersion ?? null, proxyDetected: device.health?.proxyDetected ?? false },
       history: events.map((e) => ({
         at: e.at, source: e.source, state: e.state,
@@ -1246,6 +1248,134 @@ router.put(
       update: data,
     });
     res.json((await rulesFor(orgId))[type]);
+  }),
+);
+
+// ── D9: snooze and company holidays ─────────────────────────────────────────
+
+async function orgToday(orgId) {
+  const s = await getMonitoringSettings(orgId);
+  return { today: localDate(Date.now(), s?.timezone || 'Europe/London'), setting: s };
+}
+
+// Active and future snoozes for the company (optionally one person/device).
+router.get(
+  '/snoozes',
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const { today } = await orgToday(orgId);
+    const where = { organisationId: orgId, endedAt: null, untilDate: { gte: today } };
+    if (req.query.employeeId) where.employeeId = req.query.employeeId;
+    if (req.query.deviceId) where.deviceId = req.query.deviceId;
+    const rows = await prisma.alertSnooze.findMany({ where, orderBy: { untilDate: 'asc' } });
+    const [emps, devs] = await Promise.all([
+      prisma.monitoredEmployee.findMany({ where: { id: { in: rows.map((r) => r.employeeId).filter(Boolean) }, ...scopeFor(req.portalUser) }, select: { id: true, displayName: true, upn: true } }),
+      prisma.monitoredDevice.findMany({ where: { id: { in: rows.map((r) => r.deviceId).filter(Boolean) }, organisationId: orgId }, select: { id: true, deviceName: true } }),
+    ]);
+    const empName = new Map(emps.map((e) => [e.id, e.displayName || e.upn]));
+    const devName = new Map(devs.map((d) => [d.id, d.deviceName]));
+    res.json(rows
+      .filter((r) => !r.employeeId || empName.has(r.employeeId)) // group-scoped users only see their people
+      .map((r) => ({ ...r, reasonLabel: REASON_LABEL[r.reason] || r.reason, employeeName: empName.get(r.employeeId) ?? null, deviceName: devName.get(r.deviceId) ?? null })));
+  }),
+);
+
+// Snooze a person or device: { employeeId | deviceId, untilDate, reason, note }.
+router.post(
+  '/snoozes',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const { today } = await orgToday(orgId);
+    const v = validateSnooze(req.body, today);
+    if (v.error) return res.status(400).json({ error: v.error });
+    if (v.value.employeeId) {
+      const ok = await prisma.monitoredEmployee.findFirst({ where: { id: v.value.employeeId, organisationId: orgId, ...scopeFor(req.portalUser) }, select: { id: true } });
+      if (!ok) return res.status(404).json({ error: 'Person not found in your scope' });
+    }
+    if (v.value.deviceId) {
+      const ok = await prisma.monitoredDevice.findFirst({ where: { id: v.value.deviceId, organisationId: orgId }, select: { id: true } });
+      if (!ok) return res.status(404).json({ error: 'Device not found in your scope' });
+    }
+    const row = await prisma.alertSnooze.create({ data: { organisationId: orgId, ...v.value, createdBy: req.portalUser.id } });
+    await logAccess(req.portalUser, 'SNOOZE', { organisationId: orgId, targetEmployeeId: v.value.employeeId, meta: { deviceId: v.value.deviceId, untilDate: v.value.untilDate, reason: v.value.reason } });
+    res.status(201).json(row);
+  }),
+);
+
+// End a snooze now.
+router.delete(
+  '/snoozes/:id',
+  requirePortalRole('MANAGER'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const r = await prisma.alertSnooze.updateMany({ where: { id: req.params.id, organisationId: orgId, endedAt: null }, data: { endedAt: new Date() } });
+    if (!r.count) return res.status(404).json({ error: 'Snooze not found' });
+    await logAccess(req.portalUser, 'END_SNOOZE', { organisationId: orgId, meta: { snoozeId: req.params.id } });
+    res.json({ ok: true });
+  }),
+);
+
+// Company holidays: the calendar setting plus the next 12 months of days.
+router.get(
+  '/holidays',
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const { today, setting } = await orgToday(orgId);
+    const calendar = setting?.bankHolidays || 'UK';
+    const custom = await prisma.companyHoliday.findMany({ where: { organisationId: orgId, date: { gte: today } }, orderBy: { date: 'asc' } });
+    const until = `${Number(today.slice(0, 4)) + 1}${today.slice(4)}`;
+    const year = Number(today.slice(0, 4));
+    const bank = calendar === 'UK' ? [...ukBankHolidays(year), ...ukBankHolidays(year + 1)].filter((h) => h.date >= today && h.date <= until) : [];
+    const days = [...bank.map((h) => ({ ...h, source: 'bank' })), ...custom.map((h) => ({ id: h.id, date: h.date, name: h.name, source: 'company' }))]
+      .sort((a, b) => a.date.localeCompare(b.date));
+    res.json({ calendar, calendars: HOLIDAY_CALENDARS, days });
+  }),
+);
+
+router.put(
+  '/holidays',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const calendar = req.body?.calendar;
+    if (!HOLIDAY_CALENDARS.includes(calendar)) return res.status(400).json({ error: `calendar must be one of ${HOLIDAY_CALENDARS.join(', ')}` });
+    await prisma.monitoringSetting.upsert({ where: { organisationId: orgId }, create: { id: crypto.randomUUID(), organisationId: orgId, bankHolidays: calendar }, update: { bankHolidays: calendar } });
+    res.json({ calendar });
+  }),
+);
+
+router.post(
+  '/holidays',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const { date, name } = req.body || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !String(name || '').trim()) return res.status(400).json({ error: 'date (YYYY-MM-DD) and name are required' });
+    const row = await prisma.companyHoliday.upsert({
+      where: { organisationId_date: { organisationId: orgId, date } },
+      create: { organisationId: orgId, date, name: String(name).trim().slice(0, 100) },
+      update: { name: String(name).trim().slice(0, 100) },
+    });
+    res.status(201).json(row);
+  }),
+);
+
+router.delete(
+  '/holidays/:id',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const orgId = targetOrgId(req);
+    if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+    const r = await prisma.companyHoliday.deleteMany({ where: { id: req.params.id, organisationId: orgId } });
+    if (!r.count) return res.status(404).json({ error: 'Holiday not found' });
+    res.json({ ok: true });
   }),
 );
 

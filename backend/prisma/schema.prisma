@@ -784,6 +784,8 @@ model MonitoringSetting {
   // asked for an on-screen widget appearing on staff PCs. Independent of
   // screenshots/activity tracking, which run regardless of this setting.
   workTrackerEnabled    Boolean @default(false)
+  // D9: bank holiday calendar for the whole company: UK (England and Wales) or NONE.
+  bankHolidays          String  @default("UK")
   updatedAt      DateTime      @updatedAt
 }
 
@@ -799,4 +801,34 @@ model TitleRule {
   weight    ProductivityWeight @default(NON_PRODUCTIVE)
   createdAt DateTime           @default(now())
   updatedAt DateTime           @updatedAt
+}
+
+// D9: a person or device snoozed until a date (inclusive, company time), with
+// a reason. Snoozed devices show OFFLINE_EXPECTED and raise no alerts.
+model AlertSnooze {
+  id             String    @id @default(uuid())
+  organisationId String
+  employeeId     String?
+  deviceId       String?
+  untilDate      String // YYYY-MM-DD, inclusive, company local date
+  reason         String // HOLIDAY | SICK | SPARE_PC | LEAVER | OTHER
+  note           String?
+  createdBy      String? // PortalUser id
+  createdAt      DateTime  @default(now())
+  endedAt        DateTime? // ended early by an admin
+
+  @@index([organisationId, untilDate])
+  @@index([employeeId])
+  @@index([deviceId])
+}
+
+// D9: a company's own extra holidays (on top of the bank holiday calendar).
+model CompanyHoliday {
+  id             String   @id @default(uuid())
+  organisationId String
+  date           String // YYYY-MM-DD
+  name           String
+  createdAt      DateTime @default(now())
+
+  @@unique([organisationId, date])
 }

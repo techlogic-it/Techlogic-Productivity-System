@@ -7,6 +7,8 @@ import TrendChart from '../components/TrendChart';
 import AppUsageBars from '../components/AppUsageBars';
 import { EmployeeDeviceBanner } from '../components/DeviceHealth';
 import DayStrip from '../components/DayStrip';
+import { SnoozeControl } from '../components/Snooze';
+import { usePortalAuth } from '../PortalAuthContext';
 
 // Browsers are one process for every tab, so a per-process total would just say
 // "Microsoft Edge". Label browser rows by their window-title's first segment
@@ -35,6 +37,8 @@ const PERIOD_PRESETS = [['today', 'Today'], ['7days', '7 days'], ['week', 'This 
 
 export default function PortalEmployee() {
   const { id } = useParams();
+  const { user } = usePortalAuth();
+  const canSnooze = ['ORG_ADMIN', 'MANAGER', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user?.role); // D9
   const [searchParams] = useSearchParams();
   const [date, setDate] = useState(/^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('date') || '') ? searchParams.get('date') : fmtDateInput(new Date()));
   const [events, setEvents] = useState([]);
@@ -184,6 +188,9 @@ export default function PortalEmployee() {
         <div>
           <Link to="/portal/employees" className="text-sm text-teal-700 hover:underline">← People</Link>
           <h1 className="text-xl font-bold text-gray-800">{name}</h1>
+          {employee?.organisation?.id && (
+            <div className="mt-1"><SnoozeControl employeeId={id} orgQuery={`?organisationId=${employee.organisation.id}`} canEdit={canSnooze} /></div>
+          )}
         </div>
         <div className="flex items-center gap-2 text-sm flex-wrap">
           <div className="flex rounded-lg border border-gray-300 overflow-hidden">

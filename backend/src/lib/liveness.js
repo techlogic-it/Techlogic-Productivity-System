@@ -17,6 +17,7 @@
 
 import prisma from '../prisma.js';
 import { getMonitoringSettings, applyGroupOverrides } from './monitoring-rollup.js';
+import { loadQuiet, isQuiet, quietEndedFor } from './snooze.js';
 
 export const HEALTH_STATES = ['HEALTHY', 'DEGRADED', 'OFFLINE_EXPECTED', 'SILENT', 'NOT_MONITORED', 'NEVER_REPORTED', 'STALE', 'DISABLED', 'RETIRED'];
 export const ALERTING_STATES = new Set(['SILENT', 'DEGRADED', 'NOT_MONITORED', 'NEVER_REPORTED']);
@@ -47,7 +48,8 @@ export function isWorkingTime(office, now = new Date()) {
 
 // Pure classification of one device. d = { status, reportedState,
 // lastHeartbeatAt, lastSeenAt, enrolledAt, lastSession: { type, at } | null,
-// working (bool), previous (state | null) }.
+// working (bool), previous (state | null), quiet (D9: snoozed or company
+// holiday), quietEndedAt (D9: ms when the latest snooze ended) }.
 export function classifyDevice(d, now = new Date()) {
   if (d.status === 'DISABLED') return 'DISABLED';
   if (d.status === 'RETIRED') return 'RETIRED';
@@ -57,10 +59,17 @@ export function classifyDevice(d, now = new Date()) {
 
   if (lastContact == null) {
     const age = now - new Date(d.enrolledAt);
+    if (d.quiet) return 'OFFLINE_EXPECTED'; // D9
     return age >= LIMITS.neverReportedMs && d.working ? 'NEVER_REPORTED' : (d.previous === 'NEVER_REPORTED' ? 'NEVER_REPORTED' : 'OFFLINE_EXPECTED');
   }
   const since = now - lastContact;
-  if (since >= LIMITS.staleMs) return 'STALE';
+  // D9: a snoozed device (or one on a company holiday) that is not reporting
+  // is expected to be offline, however long it has been.
+  if (d.quiet && since >= LIMITS.healthyMs) return 'OFFLINE_EXPECTED';
+  // D9: the stale clock restarts when a snooze ends, so a PC still silent
+  // after a week's leave alerts instead of quietly going STALE.
+  const staleSince = d.quietEndedAt ? Math.min(since, now - d.quietEndedAt) : since;
+  if (staleSince >= LIMITS.staleMs) return 'STALE';
 
   if (since < LIMITS.healthyMs) {
     if (d.reportedState === 'NOT_MONITORED') return 'NOT_MONITORED';
@@ -118,6 +127,9 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
     const orgIds = [...new Set(devices.map((d) => d.organisationId))];
     const settings = new Map();
     for (const orgId of orgIds) settings.set(orgId, await getMonitoringSettings(orgId));
+    // D9: snoozed people and devices, and companies on a bank holiday, are
+    // treated as outside working hours (OFFLINE_EXPECTED, no alerts).
+    const quiet = await loadQuiet(orgIds.map((id) => ({ id, timezone: settings.get(id)?.timezone, bankHolidays: settings.get(id)?.bankHolidays })), now);
     const groups = new Map((await prisma.group.findMany({
       where: { organisationId: { in: orgIds } },
       select: { id: true, officeStart: true, officeEnd: true, workingDays: true },
@@ -137,6 +149,8 @@ export async function runLivenessMonitor({ now = new Date() } = {}) {
         enrolledAt: d.enrolledAt,
         lastSession: lastSession.get(d.id) ?? null,
         working: isWorkingTime(office, now),
+        quiet: isQuiet(quiet, { organisationId: d.organisationId, deviceId: d.id, employeeId: person?.id }),
+        quietEndedAt: quietEndedFor(quiet, { deviceId: d.id, employeeId: person?.id }),
         previous,
       }, now);
       states[state] = (states[state] || 0) + 1;
