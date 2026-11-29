@@ -9,6 +9,7 @@ import PortalEmployee from './pages/PortalEmployee';
 import PortalAdmin from './pages/PortalAdmin';
 import PortalSettings from './pages/PortalSettings';
 import PortalReleases from './pages/PortalReleases';
+import PortalItGuide from './pages/PortalItGuide';
 import PortalProviderUsers from './pages/PortalProviderUsers';
 import PortalEmailLog from './pages/PortalEmailLog';
 import PortalNotifications from './pages/PortalNotifications';
@@ -80,6 +81,10 @@ function Shell() {
       <Route
         path="/portal/settings"
         element={<RequireAuth minRole="ORG_ADMIN"><PortalLayout><PortalSettings /></PortalLayout></RequireAuth>}
+      />
+      <Route
+        path="/portal/it-guide"
+        element={<RequireAuth minRole="ORG_ADMIN"><PortalLayout><PortalItGuide /></PortalLayout></RequireAuth>}
       />
       <Route
         path="/portal/releases"
