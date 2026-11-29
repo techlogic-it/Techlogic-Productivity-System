@@ -610,6 +610,9 @@ function buildUninstallerBat({ serverUrl }) {
     '@echo off',
     'rem ===== Techlogic Productivity System - uninstaller (per user) =====',
     'setlocal',
+    // F4/D3: remove the watchdog task first, so it cannot start the agent
+    // again while it is being removed.
+    'schtasks /Delete /TN "TechlogicProductivity Watchdog" /F >nul 2>&1',
     'taskkill /F /IM ProductivityAgent.exe >nul 2>&1',
     // Brief pause so Windows fully releases the just-killed exe's own file
     // handle before rmdir runs — without it, rmdir can silently leave an

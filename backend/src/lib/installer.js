@@ -123,9 +123,44 @@ if ($downloaded) {
   catch { Stop-Install 'FILE_LOCKED' "Could not replace the agent file: $($_.Exception.Message). Sign out and back in, then run the installer again." }
 }
 
-# 3. Autostart at sign-in (per user, no admin).
+# 3. Autostart and restart (F4, D3).
+#    - Sign-in: the HKCU Run key. A standard user may not create logon-
+#      triggered scheduled tasks (Access is denied without elevation), but
+#      may always set the Run key.
+#    - Restart after a crash or freeze: a per-user scheduled task that runs
+#      "ProductivityAgent.exe --watchdog" every minute while the user is
+#      signed in (time-triggered tasks are allowed without admin). It does
+#      nothing when the agent is healthy, starts it when it is gone, and
+#      restarts it when frozen. Runs on battery, no time limit issues.
+#    The per-machine MSI (F7) registers a real at-logon task instead.
 Remove-Item -Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\TechlogicProductivity.vbs') -Force -ErrorAction SilentlyContinue
-Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TechlogicProductivity' -Value ('"' + $Exe + '" --server ' + $Server + ' --key ' + $Key)
+$agentArgs = "--server $Server --key $Key"
+Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TechlogicProductivity' -Value ('"' + $Exe + '" ' + $agentArgs)
+$xmlEsc = { param($v) $v -replace '&', '&amp;' -replace '<', '&lt;' -replace '>', '&gt;' }
+$watchdogXml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Restarts the Techlogic Productivity agent if it stops or freezes (installed by the company installer)</Description></RegistrationInfo>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType></Principal></Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+  </Settings>
+  <Triggers><TimeTrigger><StartBoundary>$((Get-Date).ToString('s'))</StartBoundary><Repetition><Interval>PT1M</Interval></Repetition></TimeTrigger></Triggers>
+  <Actions Context="Author"><Exec><Command>$(& $xmlEsc $Exe)</Command><Arguments>$(& $xmlEsc ('--watchdog ' + $agentArgs))</Arguments></Exec></Actions>
+</Task>
+"@
+$xmlFile = Join-Path $Dir 'watchdog-task.xml'
+$watchdogXml | Set-Content -Path $xmlFile -Encoding Unicode
+$taskOut = ''
+try { $taskOut = (schtasks /Create /TN 'TechlogicProductivity Watchdog' /XML $xmlFile /F 2>&1 | Out-String) } catch { $taskOut = $_.Exception.Message }
+if ($LASTEXITCODE -eq 0) { Write-Log 'Registered the watchdog scheduled task (restarts the agent within about 2 minutes if it stops).' }
+else { $Warnings += 'watchdog task not registered'; Write-Log "WARNING: could not register the watchdog scheduled task: $($taskOut.Trim())" }
+Remove-Item $xmlFile -Force -ErrorAction SilentlyContinue
 
 # 4. Start it and wait for its health file.
 $started = Get-Date
