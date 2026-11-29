@@ -23,6 +23,13 @@ allow incoming connections to `node` (allow it). Test from Windows first:
 `curl http://<MAC-LAN-IP>:3001/api/portal/auth/login` should answer (405/400 is fine
 — it means reachable).
 
+**Corporate proxies:** no configuration is needed. The agent uses the Windows proxy
+settings (or `HTTP_PROXY` / `HTTPS_PROXY` if set) and signs in to the proxy with the
+user's Windows credentials (NTLM/Kerberos). The route is logged at startup, e.g.
+`STARTUP network: via proxy 10.0.0.5:8080 to api.example.com`. If the proxy still refuses,
+the log shows `PROXY_AUTH_REQUIRED`; allow the backend host for authenticated users or
+exempt the agent's User-Agent `TechlogicProductivityAgent/<version>` on the proxy.
+
 ## 3. Run it
 Open **Command Prompt** / **PowerShell** in the exe's folder.
 
@@ -58,11 +65,13 @@ Every PC keeps a rolling log in `%LOCALAPPDATA%\TechlogicProductivity\logs\`:
 
 ```
 2026-11-29T10:27:00.970Z WARN  win-0.8.2 POLICY_FETCH_FAILED policy fetch returned HTTP 500, using defaults
-2026-11-29T10:27:03.020Z ERROR win-0.8.2 TOKEN_REJECTED token rejected (HTTP 401), re-enrol required. Exiting.
+2026-11-29T10:27:03.020Z ERROR win-0.8.2 TOKEN_REJECTED ingest: token rejected (HTTP 401 token_invalid), re-enrolling with the saved key; spooled events are kept
 ```
 
 Search for the code to find a failure: `ENROLL_FAILED`, `POLICY_FETCH_FAILED`, `OFFLINE`,
 `UPLOAD_FAILED`, `TOKEN_REJECTED`, `SCREENSHOT_*`, `WORKTRACKER_FAILED`, `UNHANDLED`, `FATAL`.
+Network failures carry their cause: `PROXY_AUTH_REQUIRED`, `PROXY_ERROR`, `DNS_FAILURE`,
+`TLS_ERROR` (often TLS inspection), `CONNECTION_FAILED`, `TIMEOUT`.
 The full list is `LogCode` in `AgentLog.cs`. Window titles, tokens, enrolment keys and claim
 codes are never logged.
 
