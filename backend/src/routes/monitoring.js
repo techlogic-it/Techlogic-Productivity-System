@@ -367,6 +367,22 @@ export async function resolveEmployee(device, employee, localKey, why = {}) {
       },
     });
   }
+  // B7: an admin pre-created this person with their email; the agent reports
+  // the same UPN, so map the new account to them instead of a stranger.
+  const upnKey = typeof employee?.upn === 'string' ? employee.upn.trim().toLowerCase() : '';
+  if (upnKey && orgId) {
+    const preCreated = await prisma.monitoredEmployee.findFirst({
+      where: { organisationId: orgId, upn: { equals: upnKey, mode: 'insensitive' }, localAccountKey: null },
+    });
+    if (preCreated) {
+      await resolveNotMonitored(orgId, localKey);
+      console.info(`[monitoring] mapped new account to pre-created person ${preCreated.id} by UPN`);
+      return prisma.monitoredEmployee.update({
+        where: { id: preCreated.id },
+        data: { localAccountKey: localKey, claimStatus: 'CLAIMED', primaryDeviceId: device.id, isActive: true, deactivatedReason: null, deactivatedAt: null },
+      });
+    }
+  }
   // New monitored user â€” enforce the company seat limit (licensing).
   const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { seatLimit: true } });
   if (org?.seatLimit != null) {

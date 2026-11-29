@@ -42,7 +42,7 @@ export default function PortalEmployees() {
   const visible = employees
     .filter((e) => (showRemoved ? true : e.isActive !== false))
     .filter((e) => (companyFilter ? e.organisationId === companyFilter : true))
-    .filter((e) => !q || [e.displayName, e.localAccountKey, e.organisation?.name, e.group?.name].some((v) => (v || '').toLowerCase().includes(q)))
+    .filter((e) => !q || [e.displayName, e.upn, e.localAccountKey, e.organisation?.name, e.group?.name].some((v) => (v || '').toLowerCase().includes(q)))
     // Newest installs first, so the latest people are easy to spot.
     .sort((a, b) => new Date(installedAt(b) || 0) - new Date(installedAt(a) || 0));
   // Seat usage only makes sense for whole-company roles (their list is the whole org).
@@ -154,7 +154,10 @@ export default function PortalEmployees() {
             <tbody>
               {visible.map((e) => (
                 <tr key={e.id} className={`border-t border-gray-100 ${e.isActive === false ? 'opacity-50' : ''}`}>
-                  <td className="px-4 py-2 font-medium text-gray-800">{e.displayName || <span className="text-gray-400">Unnamed</span>}</td>
+                  <td className="px-4 py-2 font-medium text-gray-800">
+                    {e.displayName || <span className="text-gray-400">Unnamed</span>}
+                    {e.upn && e.upn !== e.displayName && <span className="ml-1 font-normal text-gray-500">({e.upn})</span>}
+                  </td>
                   {isProvider && <td className="px-4 py-2 text-gray-600">{e.organisation?.name || '—'}</td>}
                   <td className="px-4 py-2 text-gray-600">{e.group?.name || '—'}</td>
                   <td className="px-4 py-2 text-gray-500 font-mono text-xs">{e.localAccountKey || '—'}</td>
