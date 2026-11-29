@@ -610,7 +610,6 @@ router.put(
 // out of the portal), remove the autostart, delete the install folder. See
 // buildInstallerBat's note: no wscript/.vbs dependency here either.
 function buildUninstallerBat({ serverUrl }) {
-  const stateFile = '%LOCALAPPDATA%\\TechlogicProductivity\\agent.state.json';
   const runKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
   const lines = [
     '@echo off',
@@ -624,8 +623,9 @@ function buildUninstallerBat({ serverUrl }) {
     // handle before rmdir runs — without it, rmdir can silently leave an
     // empty folder behind (the exe file itself is still momentarily locked).
     'timeout /t 1 /nobreak >nul 2>&1',
-    'rem Best-effort: tell the server to retire this device (uses the stored token).',
-    `powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $s = Get-Content '${stateFile}' -Raw | ConvertFrom-Json; if ($s.AgentToken) { Invoke-RestMethod -Uri '${serverUrl}/api/monitoring/retire' -Method Post -Headers @{ Authorization = 'Bearer ' + $s.AgentToken } -TimeoutSec 20 | Out-Null } } catch {}"`,
+    'rem Best-effort: tell the server to retire this device. The agent does it (H1: its token is',
+    'rem encrypted for this user, so only the agent can read it); old agents ignore the flag.',
+    `if exist "%LOCALAPPDATA%\\TechlogicProductivity\\ProductivityAgent.exe" "%LOCALAPPDATA%\\TechlogicProductivity\\ProductivityAgent.exe" --retire --server ${serverUrl} >nul 2>&1`,
     `reg delete "${runKey}" /v TechlogicProductivity /f >nul 2>&1`,
     'del "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\TechlogicProductivity.vbs" >nul 2>&1',
     'rmdir /S /Q "%LOCALAPPDATA%\\TechlogicProductivity" >nul 2>&1',
