@@ -13,6 +13,7 @@ import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { validateActivityEvents } from '../lib/activity-events.js';
 import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
+import { enrollGuard, keyUsable } from '../lib/enroll-guard.js';
 import { dirtyKeys, enqueue as enqueueRollup, cached } from '../lib/rollup-queue.js';
 import { rateLimit, byDevice, byIp } from '../lib/rate-limit.js';
 
@@ -67,7 +68,22 @@ const AGENT_POLICY = {
 // resolves the Organisation (and an optional default Group) the device belongs
 // to â€” no Microsoft Entra anywhere. The legacy global `enrollmentSecret` path is
 // kept for the internal Scenario-B build (organisation stays null).
-router.post('/enroll', rlEnroll, asyncHandler(async (req, res) => {
+// H2: refuse floods and key guessing before doing any work.
+function enrollLimiter(req, res, next) {
+  const ip = req.ip || 'unknown';
+  const keyHash = typeof req.body?.enrollmentKey === 'string' ? hashEnrollmentKey(req.body.enrollmentKey) : null;
+  const blocked = enrollGuard.check(ip, keyHash);
+  if (blocked) {
+    res.set('Retry-After', String(blocked.retryAfterSec));
+    return res.status(blocked.status).json({ code: 'rate_limited', error: blocked.error });
+  }
+  res.on('finish', () => enrollGuard.record(ip, keyHash, res.statusCode < 400));
+  next();
+}
+
+// H4's general limiter runs first; H2 adds the per-key limit and the
+// failure-based block with an alert to Techlogic.
+router.post('/enroll', rlEnroll, enrollLimiter, asyncHandler(async (req, res) => {
   const { enrollmentKey, enrollmentSecret, deviceName, entraDeviceId, azureTenantId, agentVersion, previousDeviceId, machineHash } =
     req.body || {};
 
@@ -78,13 +94,16 @@ router.post('/enroll', rlEnroll, asyncHandler(async (req, res) => {
   // Resolve the tenant. A per-org key takes precedence over the legacy secret.
   let organisationId = null;
   let defaultGroupId = null;
+  let reenrolOnly = false; // H2: a rotated key in its 30-day grace
   if (enrollmentKey) {
     const key = await prisma.enrollmentKey.findUnique({
       where: { keyHash: hashEnrollmentKey(enrollmentKey) },
     });
-    if (!key || !key.isActive || (key.expiresAt && key.expiresAt < new Date())) {
+    const usable = keyUsable(key);
+    if (!usable.ok) {
       return res.status(401).json({ error: 'Invalid or inactive enrollment key' });
     }
+    reenrolOnly = usable.reenrolOnly;
     organisationId = key.organisationId;
     defaultGroupId = key.defaultGroupId;
   } else if (ENROLLMENT_SECRET) {
@@ -128,6 +147,11 @@ router.post('/enroll', rlEnroll, asyncHandler(async (req, res) => {
   const samePc = !existing && machineId
     ? await prisma.monitoredDevice.findUnique({ where: { organisationId_machineId: { organisationId, machineId } } })
     : null;
+  // H2: a rotated key can bring back a PC this company already has (same
+  // machine, or Force re-enrol above), never enrol a new one.
+  if (reenrolOnly && !existing && !(samePc && samePc.status !== 'RETIRED')) {
+    return res.status(401).json({ code: 'key_rotated', error: 'This installer key has been replaced. Download the new installer from the portal.' });
+  }
   if (samePc && samePc.status !== 'RETIRED') {
     const reopen = samePc.status === 'DISABLED' && samePc.disabledReason === 'UNINSTALLED'; // reinstalled after an uninstall
     await prisma.$transaction([

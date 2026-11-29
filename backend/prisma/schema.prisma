@@ -182,6 +182,9 @@ model EnrollmentKey {
   label          String
   isActive       Boolean      @default(true)
   expiresAt      DateTime?
+  // H2: set on the old key when the company key is rotated. Until then it
+  // may re-enrol devices the company already has, but not new machines.
+  reenrolOnlyUntil DateTime?
   createdAt      DateTime     @default(now())
 }
 
