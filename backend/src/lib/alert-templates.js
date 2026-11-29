@@ -8,7 +8,7 @@ import { errorMessage, stateMessage } from './health-messages.js';
 export const ALERT_TYPES = [
   'AGENT_SILENT', 'AGENT_NEVER_REPORTED', 'AGENT_DEGRADED', 'EMPLOYEE_NOT_MONITORED',
   'SEAT_LIMIT_NEAR', 'SEAT_LIMIT_REACHED', 'STORAGE_FAILURE', 'AGENT_OUTDATED',
-  'CLOCK_SKEW', 'COMPANY_COVERAGE_LOW', 'PLATFORM_INCIDENT', 'DEVICE_RECOVERED',
+  'CLOCK_SKEW', 'COMPANY_COVERAGE_LOW', 'PLATFORM_INCIDENT', 'DEVICE_RECOVERED', 'NO_SIGN_IN_BY',
 ];
 
 const SUPPORT = process.env.SUPPORT_EMAIL || 'support@techlogicservices.co.uk';
@@ -108,6 +108,15 @@ const T = {
     cause: 'Possibly a network or proxy change, or a problem on our side.',
     steps: ['Check the Devices page for PCs marked Not reporting.', 'Contact Techlogic support if many PCs are affected.'],
     button: ['Open devices', '/portal/devices'],
+  }),
+  // C6: optional attendance alert.
+  NO_SIGN_IN_BY: (c) => ({
+    subject: `${c.person?.name || 'Someone'} has not signed in by ${c.details?.time || 'the set time'}`,
+    intro: `${c.person?.name || 'This person'} has not signed in to a monitored PC by ${c.details?.time || 'the set time'} today.`,
+    facts: [['Date', c.details?.date || ''], ['Rule', `No sign-in by ${c.details?.time || ''}`]],
+    cause: 'They may be on leave, ill, working on another PC, or running late.',
+    steps: ['Check with them or their team.', 'If they are on leave, snooze them on their page so this alert is not sent.'],
+    button: ['Open their page', `/portal/employees/${encodeURIComponent(c.details?.employeeId || '')}`],
   }),
   PLATFORM_INCIDENT: (c) => ({
     subject: `PLATFORM INCIDENT: ${c.details?.summary || 'many devices silent'}`,
