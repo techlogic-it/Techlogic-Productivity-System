@@ -1174,6 +1174,7 @@ internal sealed class Agent
         {
             ["localAccountKey"] = _id.LocalAccountKey,
             ["displayName"] = _id.DisplayName,
+            ["upn"] = _id.Upn, // B7
         };
         if (!string.IsNullOrEmpty(_cfg.ClaimCode) && !_state.Claimed)
             employee["claimCode"] = _cfg.ClaimCode;
@@ -1390,6 +1391,7 @@ internal sealed class Agent
         {
             ["localAccountKey"] = _id.LocalAccountKey,
             ["displayName"] = _id.DisplayName,
+            ["upn"] = _id.Upn, // B7
         };
         var body = JsonSerializer.Serialize(new
         {
@@ -1440,15 +1442,33 @@ internal sealed class Event
 }
 
 // ── Identity: the Windows user SID (immutable across renames) ─────────────────
-internal sealed record Identity(string LocalAccountKey, string DisplayName, string DeviceName)
+internal sealed record Identity(string LocalAccountKey, string DisplayName, string DeviceName, string? Upn = null)
 {
     public static Identity Get()
     {
         string sid;
         try { sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName; }
         catch { sid = Environment.UserName; }
-        var display = string.IsNullOrWhiteSpace(Environment.UserName) ? sid : Environment.UserName;
-        return new Identity(sid, display, Environment.MachineName);
+        // B7: the real full name and UPN on domain / Entra-joined PCs; the
+        // Windows username on local accounts.
+        var full = UserNameEx(NameDisplay);
+        var upn = UserNameEx(NameUserPrincipal);
+        var display = !string.IsNullOrWhiteSpace(full) ? full! : string.IsNullOrWhiteSpace(Environment.UserName) ? sid : Environment.UserName;
+        return new Identity(sid, display, Environment.MachineName, string.IsNullOrWhiteSpace(upn) ? null : upn);
+    }
+
+    private const int NameDisplay = 3, NameUserPrincipal = 8;
+    [DllImport("secur32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserNameEx(int format, StringBuilder name, ref uint size);
+
+    private static string? UserNameEx(int format)
+    {
+        try
+        {
+            uint size = 512;
+            var sb = new StringBuilder((int)size);
+            return GetUserNameEx(format, sb, ref size) && sb.Length > 0 ? sb.ToString() : null;
+        }
+        catch { return null; }
     }
 
     // G3: sha256 of the Windows MachineGuid (stable across reinstalls and
