@@ -277,6 +277,16 @@ model DeviceHealth {
   @@index([healthState])
 }
 
+// D8: canary pipeline check state (one row).
+model CanaryState {
+  id           String    @id @default("singleton")
+  failingSince DateTime?
+  lastAlertAt  DateTime?
+  lastStage    String? // AGENT | INGEST | ROLLUP
+  lastOkAt     DateTime?
+  updatedAt    DateTime  @updatedAt
+}
+
 // F5: a published agent build. Offered on heartbeats to devices in its ring
 // (channel) and rollout bucket. F9: rollout above 10% needs a test pass.
 model AgentRelease {

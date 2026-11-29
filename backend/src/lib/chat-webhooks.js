@@ -7,13 +7,13 @@
 //                       received" workflow URL (or a legacy incoming webhook)
 //   SLACK_WEBHOOK_URL   Slack incoming webhook URL
 //   CHAT_ALERT_TYPES    comma-separated alert types to post
-//                       (default PLATFORM_INCIDENT,STORAGE_FAILURE)
+//                       (default PLATFORM_INCIDENT,STORAGE_FAILURE,CANARY)
 
 export function chatConfig(env = process.env) {
   return {
     teams: env.TEAMS_WEBHOOK_URL || null,
     slack: env.SLACK_WEBHOOK_URL || null,
-    types: new Set(String(env.CHAT_ALERT_TYPES || 'PLATFORM_INCIDENT,STORAGE_FAILURE').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)),
+    types: new Set(String(env.CHAT_ALERT_TYPES || 'PLATFORM_INCIDENT,STORAGE_FAILURE,CANARY').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)),
   };
 }
 
