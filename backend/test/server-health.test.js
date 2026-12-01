@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import prisma from '../src/prisma.js';
-import { jobFreshness, verdict, checkEmailProvider, checkReadiness, resetReadinessCache } from '../src/lib/readiness.js';
+import { jobFreshness, verdict, checkEmailProvider, checkReadiness, resetReadinessCache, schemaDrift, expectedColumns } from '../src/lib/readiness.js';
 import { assessPlatform, incidentAction, HOLD_MS } from '../src/lib/platform-health.js';
 import { planDispatch } from '../src/lib/alert-lifecycle.js';
 
@@ -37,10 +37,41 @@ test('D7: healthy database and fresh jobs -> 200', async () => {
   resetReadinessCache();
   let call = 0;
   const now = Date.now();
-  await withFakes({ $queryRaw: async () => (call++ === 0 ? [{ '?column?': 1 }] : [{ name: 'rollup', lastOk: new Date(now - MIN) }, { name: 'health', lastOk: new Date(now - 2 * MIN) }]) }, async () => {
+  const allColumns = Object.entries(expectedColumns()).flatMap(([table, cols]) => cols.map((column) => ({ table, column })));
+  const answers = [[{ '?column?': 1 }], [{ name: 'rollup', lastOk: new Date(now - MIN) }, { name: 'health', lastOk: new Date(now - 2 * MIN) }], allColumns];
+  await withFakes({ $queryRaw: async () => answers[call++] }, async () => {
     const r = await checkReadiness({ now, uptimeMs: 60 * MIN });
     assert.equal(r.httpStatus, 200, JSON.stringify(r.checks));
+    assert.equal(r.checks.schema.ok, true);
   });
+});
+
+test('schema drift: a column or table the code needs is missing -> /readyz 503', async () => {
+  const expected = { MonitoredDevice: ['id', 'updateRing'], AgentRelease: ['id'] };
+  assert.deepEqual(schemaDrift(expected, [{ table: 'MonitoredDevice', column: 'id' }, { table: 'MonitoredDevice', column: 'updateRing' }, { table: 'AgentRelease', column: 'id' }, { table: 'Extra', column: 'x' }]).ok, true, 'extra tables are fine');
+  const d = schemaDrift(expected, [{ table: 'MonitoredDevice', column: 'id' }]);
+  assert.equal(d.ok, false);
+  assert.deepEqual(d.missing, ['MonitoredDevice.updateRing', 'AgentRelease']);
+  assert.match(d.detail, /prisma db push/);
+
+  // The 1 Dec 2026 incident: database up, schema behind.
+  resetReadinessCache();
+  let call = 0;
+  const now = Date.now();
+  const behind = Object.entries(expectedColumns()).flatMap(([table, cols]) => cols.filter((c) => !(table === 'MonitoredDevice' && c === 'updateRing')).map((column) => ({ table, column })));
+  const answers = [[{ '?column?': 1 }], [{ name: 'rollup', lastOk: new Date(now - MIN) }, { name: 'health', lastOk: new Date(now - MIN) }], behind];
+  await withFakes({ $queryRaw: async () => answers[call++] }, async () => {
+    const r = await checkReadiness({ now, uptimeMs: 60 * MIN });
+    assert.equal(r.httpStatus, 503);
+    assert.match(r.checks.schema.detail, /MonitoredDevice\.updateRing/);
+  });
+});
+
+test('expectedColumns covers every model and skips relation fields', () => {
+  const cols = expectedColumns();
+  assert.ok(cols.MonitoredDevice.includes('updateRing'));
+  assert.ok(!cols.MonitoredDevice.includes('tokens'), 'relation lists are not columns');
+  assert.ok(Object.keys(cols).length >= 40);
 });
 
 test('D7: email provider check', async () => {
