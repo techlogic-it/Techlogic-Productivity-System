@@ -31,4 +31,4 @@ export function RingStat({ pct, color, value, label, sub }) {
 }
 
 // Colour palette for the gauges.
-export const RING = { active: '#3b82f6', productive: '#22c55e', idle: '#ef4444', productivity: '#14b8a6', overtime: '#0d9488' };
+export const RING = { active: '#3b82f6', productive: '#22c55e', idle: '#ef4444', away: '#8b5cf6', productivity: '#14b8a6', overtime: '#0d9488' };
