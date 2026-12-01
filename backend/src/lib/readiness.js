@@ -4,6 +4,7 @@
 // external uptime monitor polls /readyz every minute and pages Techlogic
 // on-call on a 503 (see docs/support-runbook.md, "Server health").
 
+import { Prisma } from '@prisma/client';
 import prisma from '../prisma.js';
 import { checkPlatformStorage } from './screenshots.js';
 import { providerName } from './email.js';
@@ -45,6 +46,44 @@ export async function checkEmailProvider({ fetchImpl = fetch, apiKey = process.e
   }
 }
 
+// Schema drift. The start command runs `prisma db push` but carries on if it
+// fails, so the code can run against a database that lacks its tables or
+// columns (1 Dec 2026: a refused push left every agent request failing for
+// 34 h with /readyz blaming only the jobs). This compares what the code
+// expects (Prisma's datamodel) with what the database has.
+export function expectedColumns(models = Prisma.dmmf.datamodel.models) {
+  const out = {};
+  for (const m of models) {
+    out[m.dbName || m.name] = m.fields.filter((f) => f.kind === 'scalar' || f.kind === 'enum').map((f) => f.dbName || f.name);
+  }
+  return out;
+}
+
+// Pure. rows: [{ table, column }] from information_schema.
+export function schemaDrift(expected, rows) {
+  const have = new Map();
+  for (const r of rows) {
+    if (!have.has(r.table)) have.set(r.table, new Set());
+    have.get(r.table).add(r.column);
+  }
+  const missing = [];
+  for (const [table, cols] of Object.entries(expected)) {
+    const t = have.get(table);
+    if (!t) { missing.push(table); continue; }
+    for (const c of cols) if (!t.has(c)) missing.push(`${table}.${c}`);
+  }
+  return missing.length
+    ? { ok: false, missing, detail: `database is missing ${missing.length} table(s)/column(s) the code needs, e.g. ${missing.slice(0, 5).join(', ')}. Run: cd backend && npx prisma db push (see docs/support-runbook.md)` }
+    : { ok: true, detail: 'in sync' };
+}
+
+export async function checkSchema(db = prisma) {
+  const rows = await db.$queryRaw`
+    SELECT table_name AS "table", column_name AS "column"
+    FROM information_schema.columns WHERE table_schema = current_schema()`;
+  return schemaDrift(expectedColumns(), rows);
+}
+
 let externalCache = { at: 0, value: null };
 
 export async function checkReadiness({ now = Date.now(), uptimeMs = process.uptime() * 1000 } = {}) {
@@ -65,6 +104,12 @@ export async function checkReadiness({ now = Date.now(), uptimeMs = process.upti
       for (const [name, c] of Object.entries(jobFreshness(lastOk, { now, uptimeMs }))) checks[`job:${name}`] = c;
     } catch (e) {
       checks.jobs = { ok: false, detail: `could not read JobRun: ${e.message}` };
+    }
+    try {
+      const { ok, detail } = await checkSchema();
+      checks.schema = { ok, detail };
+    } catch (e) {
+      checks.schema = { ok: false, detail: `could not read the schema: ${e.message}` };
     }
   }
 

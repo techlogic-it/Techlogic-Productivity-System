@@ -28,7 +28,7 @@ import { runDiagnosticsRetention } from './lib/diagnostics.js';
 import { runCanaryCheck } from './lib/canary.js';
 import { markGapDayDirty } from './lib/data-gaps.js';
 import { runOpsSummary } from './lib/ops-summary.js';
-import { checkReadiness } from './lib/readiness.js';
+import { checkReadiness, checkSchema } from './lib/readiness.js';
 import { assessPlatform, syncPlatformIncident, lastHealthOkAt } from './lib/platform-health.js';
 
 const app = express();
@@ -96,6 +96,8 @@ app.listen(PORT, () => {
   onHealthStateChange(handleHealthChange); // E2: health changes open/resolve alerts
   onHealthStateChange(markGapDayDirty); // G12: keep the day's no-data time current
   installAlertLifecycle(); // E3: grouping, caps, re-notify, recovery emails, digest
+  // A refused `prisma db push` does not stop the boot; say so loudly (also on /readyz).
+  checkSchema().then((s) => (s.ok ? console.log('[schema] in sync') : console.error(`[schema] OUT OF SYNC: ${s.detail}`))).catch((e) => console.error(`[schema] check failed: ${e.message}`));
 
   // G7: every job runs once per cycle across instances (advisory lock) and is
   // recorded in JobRun. schedule(name, everyMs, firstDelayMs, fn).
