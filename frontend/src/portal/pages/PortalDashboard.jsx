@@ -196,10 +196,11 @@ function CompanyDashboard({ providerOrgId, providerOrgName }) {
       </div>
 
       {(() => { const tracked = (t.activeSec || 0) + (t.idleSec || 0); return (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
           <RingStat color={RING.active} pct={tracked ? t.activeSec / tracked : 0} value={hrsShort(t.activeSec)} label="Active" sub="of tracked time" />
           <RingStat color={RING.productive} pct={tracked ? t.productiveSec / tracked : 0} value={hrsShort(t.productiveSec)} label="Productive" sub="of tracked time" />
           <RingStat color={RING.idle} pct={tracked ? t.idleSec / tracked : 0} value={hrsShort(t.idleSec)} label="Idle" sub="of tracked time" />
+          <RingStat color={RING.away} pct={(tracked + (t.lockedSec || 0)) ? (t.lockedSec || 0) / (tracked + (t.lockedSec || 0)) : 0} value={hrsShort(t.lockedSec)} label="Away" sub="locked or asleep" />
           <RingStat color={RING.productivity} pct={(t.productivityPct ?? 0) / 100} value={`${t.productivityPct ?? 0}%`} label="Productivity" sub="productive ÷ tracked" />
         </div>
       ); })()}

@@ -7,6 +7,7 @@ const prisma = new PrismaClient();
 const APPS = [
   // Communication
   { processName: 'OUTLOOK.EXE', displayName: 'Outlook', category: 'COMMUNICATION', weight: 'NEUTRAL' },
+  { processName: 'OLK.EXE', displayName: 'Outlook (new)', category: 'COMMUNICATION', weight: 'NEUTRAL' },
   // Meeting/call apps are PRODUCTIVE (not the COMMUNICATION default of NEUTRAL):
   // someone on a call is often hands-off the keyboard/mouse for long stretches,
   // so when there IS any detected activity in one of these, it should count as
@@ -22,12 +23,32 @@ const APPS = [
   { processName: 'POWERPNT.EXE', displayName: 'PowerPoint', category: 'PRODUCTIVE', weight: 'PRODUCTIVE' },
   { processName: 'ONENOTE.EXE', displayName: 'OneNote', category: 'PRODUCTIVE', weight: 'PRODUCTIVE' },
   { processName: 'WINPROJ.EXE', displayName: 'Project', category: 'PRODUCTIVE', weight: 'PRODUCTIVE' },
+  { processName: 'MSACCESS.EXE', displayName: 'Access', category: 'PRODUCTIVE', weight: 'PRODUCTIVE' },
+  { processName: 'ACROBAT.EXE', displayName: 'Adobe Acrobat', category: 'PRODUCTIVE', weight: 'PRODUCTIVE' },
+  { processName: 'ACRORD32.EXE', displayName: 'Adobe Acrobat Reader', category: 'PRODUCTIVE', weight: 'PRODUCTIVE' },
 
   // Development
   { processName: 'CODE.EXE', displayName: 'VS Code', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
   { processName: 'DEVENV.EXE', displayName: 'Visual Studio', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
   { processName: 'WINDOWSTERMINAL.EXE', displayName: 'Windows Terminal', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
   { processName: 'POWERSHELL.EXE', displayName: 'PowerShell', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
+  { processName: 'PWSH.EXE', displayName: 'PowerShell 7', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
+  { processName: 'CMD.EXE', displayName: 'Command Prompt', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
+  { processName: 'SSMS.EXE', displayName: 'SQL Server Management Studio', category: 'DEVELOPMENT', weight: 'PRODUCTIVE' },
+
+  // Windows itself (real names instead of EXPLORER.EXE etc.; neutral, companies can override)
+  { processName: 'EXPLORER.EXE', displayName: 'File Explorer', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'TASKMGR.EXE', displayName: 'Task Manager', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'SEARCHHOST.EXE', displayName: 'Windows Search', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'SEARCHAPP.EXE', displayName: 'Windows Search', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'STARTMENUEXPERIENCEHOST.EXE', displayName: 'Start menu', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'SHELLEXPERIENCEHOST.EXE', displayName: 'Windows notifications and taskbar', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'OPENWITH.EXE', displayName: 'Open with (Windows)', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'SYSTEMSETTINGS.EXE', displayName: 'Windows Settings', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'SNIPPINGTOOL.EXE', displayName: 'Snipping Tool', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
+  { processName: 'NOTEPAD.EXE', displayName: 'Notepad', category: 'PRODUCTIVE', weight: 'NEUTRAL' },
+  { processName: 'CALCULATORAPP.EXE', displayName: 'Calculator', category: 'PRODUCTIVE', weight: 'NEUTRAL' },
+  { processName: 'ONEDRIVE.EXE', displayName: 'OneDrive', category: 'ADMIN_BACKOFFICE', weight: 'NEUTRAL' },
 
   // Admin / back-office
   { processName: 'MMC.EXE', displayName: 'Microsoft Management Console', category: 'ADMIN_BACKOFFICE', weight: 'PRODUCTIVE' },

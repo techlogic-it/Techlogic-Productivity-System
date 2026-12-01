@@ -149,20 +149,21 @@ router.get(
     });
 
     const perEmployee = new Map();
-    const total = { activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0, noDataSec: 0 };
+    const total = { activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0, noDataSec: 0, lockedSec: 0 };
     for (const s of summaries) {
       total.activeSec += s.activeSec; total.idleSec += s.idleSec;
       total.productiveSec += s.productiveSec; total.neutralSec += s.neutralSec;
       total.nonProductiveSec += s.nonProductiveSec;
       total.overtimeSec += s.overtimeSec || 0; total.overtimeProductiveSec += s.overtimeProductiveSec || 0;
       total.noDataSec += s.noDataSec || 0;
+      total.lockedSec += s.lockedSec || 0; // away: locked or asleep (never tracked time)
 
       const key = s.employeeId;
       if (!perEmployee.has(key)) {
         perEmployee.set(key, {
           employeeId: key,
           displayName: s.employee?.displayName || s.employee?.upn || 'Unknown',
-          activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0, noDataSec: 0,
+          activeSec: 0, idleSec: 0, productiveSec: 0, neutralSec: 0, nonProductiveSec: 0, overtimeSec: 0, overtimeProductiveSec: 0, noDataSec: 0, lockedSec: 0,
         });
       }
       const e = perEmployee.get(key);
@@ -171,6 +172,7 @@ router.get(
       e.nonProductiveSec += s.nonProductiveSec;
       e.overtimeSec += s.overtimeSec || 0; e.overtimeProductiveSec += s.overtimeProductiveSec || 0;
       e.noDataSec += s.noDataSec || 0;
+      e.lockedSec += s.lockedSec || 0;
     }
 
     const withPct = (row) => {

@@ -235,10 +235,11 @@ export default function PortalEmployee() {
       {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">{error}</div>}
 
       {(() => { const tracked = (t.activeSec || 0) + (t.idleSec || 0); return (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-2">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-2">
           <RingStat color={RING.active} pct={tracked ? t.activeSec / tracked : 0} value={hrsShort(t.activeSec)} label="Active" sub="of tracked" />
           <RingStat color={RING.productive} pct={tracked ? t.productiveSec / tracked : 0} value={hrsShort(t.productiveSec)} label="Productive" sub="of tracked" />
           <RingStat color={RING.idle} pct={tracked ? t.idleSec / tracked : 0} value={hrsShort(t.idleSec)} label="Idle" sub="of tracked" />
+          <RingStat color={RING.away} pct={(tracked + (t.lockedSec || 0)) ? (t.lockedSec || 0) / (tracked + (t.lockedSec || 0)) : 0} value={hrsShort(t.lockedSec)} label="Away" sub="locked or asleep" />
           <RingStat color={RING.productivity} pct={(t.productivityPct ?? 0) / 100} value={`${t.productivityPct ?? 0}%`} label="Productivity"
             sub={t.overtimeSec ? `+${fmtDur(t.overtimeSec)} overtime` : 'productive ÷ tracked'} />
         </div>
@@ -397,6 +398,8 @@ export default function PortalEmployee() {
             <ol className="relative border-l-2 border-gray-100 ml-2">
               {filteredEvents.map((e) => {
                 const shot = screenshotByEventId.get(e.id);
+                // The agent records locked time as an idle interval of process LOCKED (B4).
+                const locked = e.isIdle && e.processName === 'LOCKED';
                 return (
                   <li key={e.id} className="relative pl-5 py-1.5">
                     <span className={`absolute -left-[7px] top-2.5 w-3 h-3 rounded-full ring-2 ring-white ${e.isIdle ? 'bg-gray-200' : (WEIGHT_DOT[e.resolvedWeight] || 'bg-gray-400')}`} />
@@ -404,7 +407,7 @@ export default function PortalEmployee() {
                       <div className="min-w-0">
                         <div className="flex items-baseline gap-2">
                           <span className="text-xs text-gray-400 tabular-nums shrink-0">{fmtTime(e.startTime)}</span>
-                          <span className={`text-sm font-medium truncate ${e.isIdle ? 'text-gray-400' : 'text-gray-800'}`}>{e.isIdle ? 'Idle' : (e.resolvedDisplayName || e.processName)}</span>
+                          <span className={`text-sm font-medium truncate ${e.isIdle ? 'text-gray-400' : 'text-gray-800'}`}>{locked ? 'Locked' : e.isIdle ? 'Idle' : (e.resolvedDisplayName || e.processName)}</span>
                           {shot && (shot.url ? (
                             <a href={shot.url} target="_blank" rel="noreferrer" title={`Screenshot near ${fmtTime(shot.capturedAt)}`}
                               className="shrink-0 text-gray-300 hover:text-teal-600" onClick={(ev) => ev.stopPropagation()}>📷</a>
@@ -415,7 +418,7 @@ export default function PortalEmployee() {
                         </div>
                         {!e.isIdle && e.windowTitle && <div className="text-xs text-gray-400 truncate">{e.windowTitle}</div>}
                       </div>
-                      <span className="text-xs text-gray-500 whitespace-nowrap tabular-nums shrink-0">{e.isIdle ? 'idle' : fmtDur(e.durationSec)}</span>
+                      <span className="text-xs text-gray-500 whitespace-nowrap tabular-nums shrink-0">{locked ? fmtDur(e.durationSec) : e.isIdle ? 'idle' : fmtDur(e.durationSec)}</span>
                     </div>
                   </li>
                 );
