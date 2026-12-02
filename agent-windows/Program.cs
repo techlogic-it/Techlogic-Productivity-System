@@ -387,15 +387,13 @@ internal static class Program
             catch (TaskCanceledException) { break; }
 
             // Disabled or retired (A2), or not monitored (A11): capture nothing.
-            if (agent.Mode != DeviceMode.Active || agent.NotMonitored)
-            {
-                agent.DiscardCurrent();
-                HangMonitor.Beat("sample");
-                continue;
-            }
-            Guard("sample", agent.SampleOnce);
+            var paused = agent.Mode != DeviceMode.Active || agent.NotMonitored;
+            if (paused) agent.DiscardCurrent();
+            else Guard("sample", agent.SampleOnce);
             HangMonitor.Beat("sample");
             // D3: the watchdog treats a health file older than 3 minutes as frozen.
+            // Written while paused too: otherwise the watchdog restarts a paused
+            // agent every 4 minutes (seen on a disabled device, 2 Dec 2026).
             if ((DateTime.UtcNow - lastHealth).TotalSeconds >= 30 && Environment.GetEnvironmentVariable("AGENT_TEST_NO_HEALTH") != "1")
             {
                 agent.WriteHealthFile("sample");
