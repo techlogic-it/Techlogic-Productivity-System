@@ -4,7 +4,7 @@ import asyncHandler from 'express-async-handler';
 import prisma from '../prisma.js';
 import { sendInviteEmail, sendResetEmail } from '../lib/account-emails.js';
 import { openWhere } from '../lib/not-monitored.js';
-import { buildInstallerBat } from '../lib/installer.js';
+import { buildInstallerBat, buildAdminInstallerBat } from '../lib/installer.js';
 import { ROTATION_GRACE_DAYS } from '../lib/enroll-guard.js';
 import {
   authenticatePortal,
@@ -661,6 +661,21 @@ router.get(
     });
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', 'attachment; filename="install-techlogic-productivity.bat"');
+    res.send(bat);
+  }),
+);
+
+// PT-118: admin installer (all users, per-machine, with the service).
+router.get(
+  '/organisations/:id/installer-admin.bat',
+  requirePortalRole('ORG_ADMIN'),
+  asyncHandler(async (req, res) => {
+    if (!canAccessOrg(req.portalUser, req.params.id)) return res.status(403).json({ error: 'Forbidden' });
+    const record = await getOrCreatePrimaryKey(req.params.id);
+    const serverUrl = serverUrlFrom(req);
+    const bat = buildAdminInstallerBat({ serverUrl, key: decryptEnrollmentKey(record.keyCipher), msiUrl: `${serverUrl}/api/monitoring/agent-msi-download` });
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="install-techlogic-productivity-all-users.bat"');
     res.send(bat);
   }),
 );

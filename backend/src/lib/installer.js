@@ -215,3 +215,86 @@ exit 0
   ];
   return [...header, ...ps.split('\n')].join('\r\n') + '\r\n';
 }
+
+// PT-118: the admin installer. One file, run as administrator (it asks for
+// elevation itself) or pushed silently by RMM/Intune with /quiet. It installs
+// the per-machine MSI (agent for every Windows user, logon and watchdog
+// tasks, and the TechlogicProductivity service that applies blocked websites
+// and signed updates), then removes any per-user copies so only the
+// protected one runs. Each user's data and device identity are kept.
+export function buildAdminInstallerBat({ serverUrl, key, msiUrl }) {
+  const ps = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Server = ${psQuote(serverUrl)}
+$Key = ${psQuote(key)}
+$MsiUrl = ${psQuote(msiUrl)}
+$Work = Join-Path $env:ProgramData 'TechlogicProductivity'
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+$Log = Join-Path $Work 'admin-install.log'
+$Msi = Join-Path $Work 'TechlogicProductivity.msi'
+
+function Write-Log($m) { "$(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK') $m" | Add-Content -Path $Log; Write-Host $m }
+function Send-Report($result, $code, $detail) {
+  $body = @{ enrollmentKey = $Key; deviceName = $env:COMPUTERNAME; userName = $env:USERNAME; domain = $env:USERDOMAIN;
+             result = $result; errorCode = $code; error = $detail; installerVersion = 'admin-1' } | ConvertTo-Json
+  try { Invoke-RestMethod -Method Post -Uri "$Server/api/monitoring/install-report" -ContentType 'application/json' -Body $body -TimeoutSec 20 | Out-Null } catch { }
+}
+function Stop-Install($code, $message) {
+  Write-Log "FAILED ($code): $message"; Send-Report 'failed' $code $message
+  Write-Host "Installation failed: $message" -ForegroundColor Red
+  Write-Host "Details are in $Log."
+  exit 1
+}
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { Write-Host 'Please run this installer as administrator (right-click, Run as administrator), or push it with your RMM tool.' -ForegroundColor Red; exit 5 }
+
+Write-Log "Admin install on $env:COMPUTERNAME"
+try { Invoke-WebRequest -Uri $MsiUrl -OutFile $Msi -UseBasicParsing -TimeoutSec 300 }
+catch { Stop-Install 'DOWNLOAD_FAILED' "Could not download the installer package: $($_.Exception.Message)" }
+
+# Stop per-user copies first so their files can be removed.
+Get-Process -Name ProductivityAgent -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -notlike "$env:ProgramFiles*" } | ForEach-Object { try { $_.Kill() } catch { } }
+
+$msiLog = Join-Path $Work 'msi.log'
+$p = Start-Process -FilePath msiexec.exe -ArgumentList @('/i', ('"' + $Msi + '"'), "SERVER=$Server", "KEY=$Key", '/qn', '/norestart', '/l*v', ('"' + $msiLog + '"')) -Wait -PassThru
+if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Stop-Install 'MSI_FAILED' "The package did not install (code $($p.ExitCode)). See $msiLog." }
+
+# Remove per-user copies of the agent (data and identity stay).
+Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+  $old = Join-Path $_.FullName 'AppData\Local\TechlogicProductivity\ProductivityAgent.exe'
+  if (Test-Path $old) { try { Remove-Item $old -Force; Write-Log "Removed the per-user copy for $($_.Name)" } catch { Write-Log "Could not remove $old (removed at next sign-in)" } }
+}
+
+$svc = Get-Service -Name TechlogicProductivity -ErrorAction SilentlyContinue
+if (-not $svc -or $svc.Status -ne 'Running') { Stop-Install 'SERVICE_NOT_RUNNING' 'The Techlogic Productivity service is not running after install.' }
+
+# Start the agent for the signed-in user now (otherwise it starts at next sign-in).
+try { schtasks /Run /TN 'TechlogicProductivity Logon' | Out-Null } catch { }
+
+Send-Report 'success' $null $null
+Write-Log 'Installed for all users, service running.'
+Write-Host 'Techlogic Productivity is installed for every user on this PC. It will appear in the portal within a few minutes.' -ForegroundColor Green
+exit 0
+`;
+  const header = [
+    '<# : Techlogic Productivity System - admin installer, all users (batch + PowerShell in one file)',
+    '@echo off',
+    'setlocal',
+    'net session >nul 2>&1',
+    'if errorlevel 1 (',
+    '  if "%~1"=="" (powershell -NoProfile -Command "Start-Process -FilePath \'%~f0\' -Verb RunAs") else (powershell -NoProfile -Command "Start-Process -FilePath \'%~f0\' -ArgumentList \'%*\' -Verb RunAs")',
+    '  exit /b',
+    ')',
+    'set "TPS_INSTALLER=%~f0"',
+    'set "TPS_QUIET="',
+    'if /i "%~1"=="/quiet" set "TPS_QUIET=1"',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression (Get-Content -LiteralPath $env:TPS_INSTALLER -Raw)"',
+    'set "TPS_RC=%ERRORLEVEL%"',
+    'if not defined TPS_QUIET pause',
+    'exit /b %TPS_RC%',
+    '#>',
+  ];
+  return [...header, ...ps.split('\n')].join('\r\n') + '\r\n';
+}
