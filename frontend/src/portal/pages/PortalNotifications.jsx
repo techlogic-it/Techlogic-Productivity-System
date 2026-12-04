@@ -52,6 +52,21 @@ function SignInRule({ rule, save }) {
   );
 }
 
+// PT-112: time limit for the optional inactivity alert.
+function InactivityRule({ rule, save }) {
+  return (
+    <div className="ml-6 mt-1 text-xs text-gray-600 space-y-1">
+      <div>Off by default. During office hours, emails the person's department manager (and admins) when they have been away or locked for more than:</div>
+      <div className="flex items-center gap-2">
+        <input type="number" min="15" max="480" step="15" defaultValue={rule.thresholdMinutes || 90}
+          onBlur={(e) => { const n = Number(e.target.value); if (n && n !== rule.thresholdMinutes) save(rule, { threshold: { thresholdMinutes: n } }); }}
+          className="w-20 rounded border border-gray-300 px-1 py-0.5" /> minutes
+      </div>
+      <div className="text-gray-400">People on leave (snoozed) and company holidays are skipped. The alert closes by itself when they are back.</div>
+    </div>
+  );
+}
+
 function RuleRecipients({ orgId }) {
   const q = orgId ? `?organisationId=${orgId}` : '';
   const [rules, setRules] = useState([]);
@@ -80,6 +95,7 @@ function RuleRecipients({ orgId }) {
                 </label>
                 {(r.recipients || []).includes('support') && <div className="text-xs text-gray-400 ml-6">Techlogic support is also told</div>}
                 {r.type === 'NO_SIGN_IN_BY' && <SignInRule rule={r} save={save} />}
+                {r.type === 'INACTIVE_TOO_LONG' && <InactivityRule rule={r} save={save} />}
               </td>
               <td className="py-2 pr-3">
                 {ROLES.map(([role, l]) => (
