@@ -51,4 +51,4 @@ What the agent does: downloads, checks SHA-256 and that the exe is signed by Tec
 
 What the server does: one rollback on canary/internal, or `UPDATE_ROLLBACK_PAUSE_COUNT` (default 2) within 24 hours on stable, pauses the release and emails `PROVIDER_ALERT_EMAIL`. **Roll back** moves devices on that version back to the newest older active release.
 
-Per-machine installs (MSI under Program Files, F7) are not self-updated: the customer's IT deploys the new MSI.
+Per-machine installs (admin installer or MSI, under Program Files) are updated by the `TechlogicProductivity` service (PT-118): it asks `/api/monitoring/machine-policy` every 5 minutes and installs a signed release offered to it with the same checks. Releases also publish `TechlogicProductivity.msi` under a stable name for the admin installer. See `docs/deployment-options.md`.
