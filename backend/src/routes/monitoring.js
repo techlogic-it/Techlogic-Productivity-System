@@ -15,7 +15,7 @@ import { chooseOffer } from '../lib/agent-updates.js';
 import { cachedReleases, recordUpdateReports } from '../lib/release-store.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
-import { outsideHoursFor, filterUpload, isOfficeTime, agentOfficeHours } from '../lib/outside-hours.js';
+import { outsideHoursFor, filterUpload, isOfficeTime, agentOfficeHours, inScreenshotWindow } from '../lib/outside-hours.js';
 import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
 import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
 import { enrollGuard, keyUsable } from '../lib/enroll-guard.js';
@@ -240,7 +240,7 @@ async function policyForDevice(device) {
   if (device?.organisationId) {
     const setting = await prisma.monitoringSetting.findUnique({
       where: { organisationId: device.organisationId },
-      select: { idleThresholdSec: true, screenshotsEnabled: true, screenshotIntervalSec: true, workTrackerEnabled: true, screenshotExcludedApps: true, screenshotExcludedKeywords: true, collectWindowTitles: true, showTrayIcon: true },
+      select: { idleThresholdSec: true, screenshotsEnabled: true, screenshotIntervalSec: true, workTrackerEnabled: true, screenshotExcludedApps: true, screenshotExcludedKeywords: true, collectWindowTitles: true, showTrayIcon: true, screenshotStart: true, screenshotEnd: true },
     });
     if (setting?.idleThresholdSec != null) policy.idleThresholdSec = setting.idleThresholdSec;
     // A device is "whose" team is its owner's, else its most recently active
@@ -272,6 +272,9 @@ async function policyForDevice(device) {
     const oh = await outsideHoursFor(device.organisationId, person);
     policy.outsideHours = oh.mode;
     Object.assign(policy, agentOfficeHours(oh.cfg));
+    // PT-104: screenshot window (null = no window).
+    policy.screenshotStart = setting?.screenshotStart ?? null;
+    policy.screenshotEnd = setting?.screenshotEnd ?? null;
   }
   return policy;
 }
@@ -587,7 +590,7 @@ router.post('/screenshot', express.json({ limit: '6mb' }), authenticateAgent, rl
 
   const setting = await prisma.monitoringSetting.findUnique({
     where: { organisationId: device.organisationId },
-    select: { screenshotsEnabled: true },
+    select: { screenshotsEnabled: true, screenshotStart: true, screenshotEnd: true },
   });
   // Cheap early exit: company is off and no team has opted in individually.
   if (!setting?.screenshotsEnabled) {
@@ -623,6 +626,8 @@ router.post('/screenshot', express.json({ limit: '6mb' }), authenticateAgent, rl
   // OH1: never store a screenshot taken outside office hours when they are not tracked.
   const oh = await outsideHoursFor(device.organisationId, emp);
   if (oh.mode === 'IGNORE' && !isOfficeTime(when.getTime(), oh.cfg)) return res.json({ stored: false, outsideHours: true });
+  // PT-104: outside the company's screenshot window (any agent version).
+  if (!inScreenshotWindow(when.getTime(), setting, oh.cfg)) return res.json({ stored: false, outsideWindow: true });
   const key = `${device.organisationId}/${emp.id}/${when.getTime()}-${device.id}.jpg`;
   // Write to the company's own bucket if it has one, else the platform's. A
   // company with its own bucket never falls back to ours when theirs is broken.

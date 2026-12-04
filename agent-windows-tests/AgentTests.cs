@@ -468,3 +468,22 @@ public class OfficeHoursTests
         Assert.False(bad.PausedOutsideHours(evening));
     }
 }
+
+public class ScreenshotWindowTests
+{
+    private static DateTime Utc(string iso) => DateTime.Parse(iso, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+
+    [Theory]
+    [InlineData("2026-12-01T19:30:00Z", true)]
+    [InlineData("2026-12-01T20:00:00Z", false)]
+    [InlineData("2026-12-02T02:00:00Z", false)]
+    [InlineData("2026-12-05T12:00:00Z", false)] // Saturday
+    public void Window_follows_times_and_working_days(string iso, bool inside)
+    {
+        var p = new Policy { ScreenshotStart = "08:00", ScreenshotEnd = "20:00", WorkingDays = new() { 1, 2, 3, 4, 5 }, Timezone = "Europe/London" };
+        Assert.Equal(inside, p.InScreenshotWindow(Utc(iso)));
+    }
+
+    [Fact]
+    public void No_window_means_always() => Assert.True(new Policy().InScreenshotWindow(Utc("2026-12-02T02:00:00Z")));
+}

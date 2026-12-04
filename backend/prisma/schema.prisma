@@ -901,6 +901,10 @@ model MonitoringSetting {
   timezone       String        @default("Europe/London") // IANA tz name
   // OH1: outside office hours, OVERTIME (track, report as overtime) or IGNORE (do not track).
   outsideHours   String        @default("OVERTIME")
+  // PT-104: screenshots only between these local times on working days
+  // ("HH:mm"); both null = whenever screenshots are on.
+  screenshotStart String?
+  screenshotEnd   String?
   // Seconds of no keyboard/mouse before the agent flags activity as idle. null =
   // use the global default (MON_IDLE_THRESHOLD_SEC, 300). Delivered to the agent
   // via /config; takes effect on its next config poll.

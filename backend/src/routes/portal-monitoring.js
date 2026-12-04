@@ -1234,7 +1234,7 @@ router.put(
       dailyDigest, weeklyDigest, digestRecipients,
       screenshotsEnabled, screenshotIntervalSec, workTrackerEnabled,
       screenshotExcludedApps, screenshotExcludedKeywords,
-      collectWindowTitles, showTrayIcon, outsideHours,
+      collectWindowTitles, showTrayIcon, outsideHours, screenshotStart, screenshotEnd,
     } = req.body || {};
     const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/;
     const data = {};
@@ -1249,6 +1249,13 @@ router.put(
     if (screenshotExcludedApps !== undefined) data.screenshotExcludedApps = String(screenshotExcludedApps || '').slice(0, 4000) || null;
     if (collectWindowTitles !== undefined) data.collectWindowTitles = !!collectWindowTitles; // H5
     if (showTrayIcon !== undefined) data.showTrayIcon = !!showTrayIcon; // H5
+    if (screenshotStart !== undefined || screenshotEnd !== undefined) { // PT-104: both or neither
+      const st = screenshotStart || null, en = screenshotEnd || null;
+      if ((st == null) !== (en == null)) return res.status(400).json({ error: 'Set both screenshot start and end times, or neither.' });
+      if (st != null && (!hhmm.test(st) || !hhmm.test(en))) return res.status(400).json({ error: 'Screenshot times must be HH:mm' });
+      if (st != null && st.padStart(5, '0') >= en.padStart(5, '0')) return res.status(400).json({ error: 'Screenshot end must be after start.' });
+      data.screenshotStart = st; data.screenshotEnd = en;
+    }
     if (outsideHours !== undefined) { // OH1
       if (!OUTSIDE_HOURS_MODES.includes(outsideHours)) return res.status(400).json({ error: 'outsideHours must be OVERTIME or IGNORE' });
       data.outsideHours = outsideHours;

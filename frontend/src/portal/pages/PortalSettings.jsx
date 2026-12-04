@@ -94,6 +94,7 @@ export default function PortalSettings() {
         organisationId: orgId || undefined,
         screenshotsEnabled: !!s.screenshotsEnabled,
         screenshotIntervalSec: Number(s.screenshotIntervalSec) || 300,
+        screenshotStart: s.screenshotStart || null, screenshotEnd: s.screenshotEnd || null, // PT-104
         screenshotExcludedApps: s.screenshotExcludedApps || '',
         screenshotExcludedKeywords: s.screenshotExcludedKeywords || '',
       });
@@ -301,10 +302,21 @@ export default function PortalSettings() {
                   className="w-40 rounded-lg border border-gray-300 px-3 py-2 text-sm mb-3"
                 >
                   <option value={60}>Every 1 minute</option>
+                  <option value={120}>Every 2 minutes</option>
                   <option value={300}>Every 5 minutes</option>
                   <option value={600}>Every 10 minutes</option>
                   <option value={1800}>Every 30 minutes</option>
                 </select>
+                <label className="block text-sm text-gray-600 mb-1">Only capture between (working days)</label>
+                <div className="flex items-center gap-2 mb-1">
+                  <input type="time" value={s.screenshotStart || ''} onChange={(e) => setS({ ...s, screenshotStart: e.target.value })} className="rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                  <span className="text-gray-400">and</span>
+                  <input type="time" value={s.screenshotEnd || ''} onChange={(e) => setS({ ...s, screenshotEnd: e.target.value })} className="rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                  {(s.screenshotStart || s.screenshotEnd) && (
+                    <button onClick={() => setS({ ...s, screenshotStart: '', screenshotEnd: '' })} className="text-xs text-gray-500 hover:underline">Clear</button>
+                  )}
+                </div>
+                <p className="text-xs text-gray-400 mb-3">For example 08:00 and 20:00. Inside this window screenshots are taken even when the PC is locked, so breaks are visible. Leave blank to capture whenever the PC is on.</p>
                 <label className="block text-sm text-gray-600 mb-1">Never capture these apps</label>
                 <input value={s.screenshotExcludedApps || ''} onChange={(e) => setS({ ...s, screenshotExcludedApps: e.target.value })}
                   placeholder="e.g. KEEPASS.EXE, 1PASSWORD.EXE" className="w-full max-w-md rounded-lg border border-gray-300 px-3 py-2 text-sm mb-3" />
