@@ -1,3 +1,4 @@
+import { normaliseSites, BLOCKING_MODES } from '../lib/site-blocking.js';
 import { findUncategorised } from '../lib/uncategorised.js';
 import { OUTSIDE_HOURS_MODES } from '../lib/outside-hours.js';
 import crypto from 'crypto';
@@ -1243,6 +1244,7 @@ router.put(
       screenshotsEnabled, screenshotIntervalSec, workTrackerEnabled,
       screenshotExcludedApps, screenshotExcludedKeywords,
       collectWindowTitles, showTrayIcon, outsideHours, screenshotStart, screenshotEnd,
+      blockingEnabled, blockingMode, blockedSites,
     } = req.body || {};
     const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/;
     const data = {};
@@ -1264,6 +1266,13 @@ router.put(
       if (st != null && st.padStart(5, '0') >= en.padStart(5, '0')) return res.status(400).json({ error: 'Screenshot end must be after start.' });
       data.screenshotStart = st; data.screenshotEnd = en;
     }
+    // PT-110: website blocking.
+    if (blockingEnabled !== undefined) data.blockingEnabled = !!blockingEnabled;
+    if (blockingMode !== undefined) {
+      if (!BLOCKING_MODES.includes(blockingMode)) return res.status(400).json({ error: 'blockingMode must be ALWAYS or OFFICE_HOURS' });
+      data.blockingMode = blockingMode;
+    }
+    if (blockedSites !== undefined) data.blockedSites = normaliseSites(blockedSites).join('\n') || null;
     if (outsideHours !== undefined) { // OH1
       if (!OUTSIDE_HOURS_MODES.includes(outsideHours)) return res.status(400).json({ error: 'outsideHours must be OVERTIME or IGNORE' });
       data.outsideHours = outsideHours;

@@ -78,6 +78,17 @@ export default function PortalSettings() {
       setS(data); setMsg('Saved');
     } catch (e) { setError(e.response?.data?.error || 'Failed to save'); }
   };
+  // PT-110: blocked websites.
+  const saveBlocking = async () => {
+    setMsg(''); setError('');
+    try {
+      const { data } = await portalApi.put(`/monitoring/settings${q}`, {
+        organisationId: orgId || undefined,
+        blockingEnabled: !!s.blockingEnabled, blockingMode: s.blockingMode || 'OFFICE_HOURS', blockedSites: s.blockedSites || '',
+      });
+      setS(data); setMsg('Saved');
+    } catch (e) { setError(e.response?.data?.error || 'Failed to save'); }
+  };
   const saveNotifications = async () => {
     setMsg(''); setError('');
     try {
@@ -354,6 +365,27 @@ export default function PortalSettings() {
                 </div>
               </>
             )}
+          </Card>
+
+          <Card title="Blocked websites" subtitle="Sites staff cannot open in Edge, Chrome or Firefox on work PCs.">
+            <label className="flex items-center gap-2 text-sm text-gray-700 mb-3">
+              <input type="checkbox" checked={!!s.blockingEnabled} onChange={(e) => setS({ ...s, blockingEnabled: e.target.checked })} />
+              Block these websites
+            </label>
+            <label className="block text-sm text-gray-600 mb-1">When</label>
+            <select value={s.blockingMode || 'OFFICE_HOURS'} onChange={(e) => setS({ ...s, blockingMode: e.target.value })} className="rounded-lg border border-gray-300 px-3 py-2 text-sm mb-3">
+              <option value="OFFICE_HOURS">During office hours</option>
+              <option value="ALWAYS">Always</option>
+            </select>
+            <label className="block text-sm text-gray-600 mb-1">Websites (one per line)</label>
+            <textarea rows={6} value={s.blockedSites || ''} onChange={(e) => setS({ ...s, blockedSites: e.target.value })}
+              placeholder={'youtube.com\ninstagram.com\ntiktok.com\nfacebook.com'} className="w-full max-w-md rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono mb-1" />
+            <p className="text-xs text-gray-400 mb-3">A site blocks all its pages and subdomains. Works on PCs set up with the admin installer (Admin &gt; Company enrolment key). Changes reach PCs within about 5 minutes; the browser shows "blocked by your organisation". Tell staff before you turn this on.</p>
+            <div className="flex items-center gap-3">
+              <button onClick={saveBlocking} className="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm">Save</button>
+              {msg && <span className="text-green-600 text-sm">{msg}</span>}
+              {error && <span className="text-red-600 text-sm">{error}</span>}
+            </div>
           </Card>
 
           <Card title="Privacy and transparency" subtitle="What is recorded about window contents, and whether staff can see monitoring is on.">
