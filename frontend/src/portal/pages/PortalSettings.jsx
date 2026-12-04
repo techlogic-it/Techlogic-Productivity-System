@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import portalApi from '../portalApi';
+import { fmtDur } from '../portalUtils';
 import { usePortalAuth, isProvider as isProviderRole } from '../PortalAuthContext';
 import TeamOverrides from '../components/TeamOverrides';
 import { LeaveAndHolidays } from '../components/Snooze';
@@ -160,6 +161,27 @@ export default function PortalSettings() {
     if (!newApp.processName.trim()) return;
     await classify(newApp.processName.trim(), newApp.displayName.trim(), newApp.category, newApp.weight);
     setNewApp({ processName: '', displayName: '', category: 'UNCATEGORISED', weight: 'NEUTRAL' });
+  };
+
+  // PT-109: used but not yet classified (last 30 days).
+  const [unclassified, setUnclassified] = useState(null);
+  const [siteMsg, setSiteMsg] = useState('');
+  const loadUnclassified = useCallback(() => {
+    portalApi.get(`/monitoring/apps/uncategorised${q}`).then((r) => setUnclassified(r.data)).catch(() => setUnclassified(null));
+  }, [q]);
+  useEffect(() => { loadUnclassified(); }, [loadUnclassified]);
+  const quickClassifyApp = async (processName, weight) => {
+    const category = weight === 'PRODUCTIVE' ? 'PRODUCTIVE' : weight === 'NON_PRODUCTIVE' ? 'ENTERTAINMENT' : 'UNCATEGORISED';
+    await classify(processName, '', category, weight);
+    loadUnclassified();
+  };
+  const quickRule = async (keyword, weight) => {
+    setSiteMsg('');
+    const category = weight === 'PRODUCTIVE' ? 'PRODUCTIVE' : weight === 'NON_PRODUCTIVE' ? 'ENTERTAINMENT' : 'RESEARCH';
+    try {
+      await portalApi.post(`/monitoring/title-rules${q}`, { organisationId: orgId || undefined, keyword, category, weight });
+      loadAll(); loadUnclassified();
+    } catch (e) { setSiteMsg(e.response?.data?.error || 'Could not add the rule'); }
   };
 
   // ── Custom categories ──
@@ -442,6 +464,49 @@ export default function PortalSettings() {
               </div>
             </div>
           </Card>
+
+          {unclassified && (unclassified.apps.length > 0 || unclassified.sites.length > 0) && (
+            <Card title="Not yet classified" subtitle={`Apps and websites your people used in the last ${unclassified.days} days that have no category. Classify the big ones first: they decide the productivity figures.`}>
+              {unclassified.apps.length > 0 && (
+                <>
+                  <div className="text-xs font-medium text-gray-500 mb-1">Apps</div>
+                  <table className="w-full text-sm mb-4"><tbody>
+                    {unclassified.apps.slice(0, 20).map((a) => (
+                      <tr key={a.processName} className="border-b border-gray-50">
+                        <td className="py-1.5 font-mono text-gray-700">{a.processName}</td>
+                        <td className="py-1.5 text-xs text-gray-400 tabular-nums">{fmtDur(a.sec)}</td>
+                        <td className="py-1.5 text-right whitespace-nowrap">
+                          <button onClick={() => quickClassifyApp(a.processName, 'PRODUCTIVE')} className="text-xs text-green-700 hover:underline mr-3">Productive</button>
+                          <button onClick={() => quickClassifyApp(a.processName, 'NEUTRAL')} className="text-xs text-gray-600 hover:underline mr-3">Neutral</button>
+                          <button onClick={() => quickClassifyApp(a.processName, 'NON_PRODUCTIVE')} className="text-xs text-red-600 hover:underline">Non-productive</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody></table>
+                </>
+              )}
+              {unclassified.sites.length > 0 && (
+                <>
+                  <div className="text-xs font-medium text-gray-500 mb-1">Websites (adds a page/title rule)</div>
+                  <table className="w-full text-sm"><tbody>
+                    {unclassified.sites.slice(0, 20).map((st) => (
+                      <tr key={st.keyword} className="border-b border-gray-50">
+                        <td className="py-1.5"><span className="font-mono text-gray-700">{st.keyword}</span> <span className="text-xs text-gray-400 truncate">e.g. {st.example}</span></td>
+                        <td className="py-1.5 text-xs text-gray-400 tabular-nums">{fmtDur(st.sec)}</td>
+                        <td className="py-1.5 text-right whitespace-nowrap">
+                          <button onClick={() => quickRule(st.keyword, 'PRODUCTIVE')} className="text-xs text-green-700 hover:underline mr-3">Productive</button>
+                          <button onClick={() => quickRule(st.keyword, 'NEUTRAL')} className="text-xs text-gray-600 hover:underline mr-3">Neutral</button>
+                          <button onClick={() => quickRule(st.keyword, 'NON_PRODUCTIVE')} className="text-xs text-red-600 hover:underline">Non-productive</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody></table>
+                  {siteMsg && <p className="text-xs text-red-600 mt-2">{siteMsg}</p>}
+                </>
+              )}
+              <p className="text-xs text-gray-400 mt-3">Changes apply at the next recalculation (a few minutes). Fine-tune names and categories in the lists below.</p>
+            </Card>
+          )}
 
           <Card title="Page / title rules" subtitle="Catch browser activity by window-title keyword (e.g. youtube → Entertainment), since every browser tab is the same process.">
             <table className="w-full text-sm mb-3">
