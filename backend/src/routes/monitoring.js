@@ -245,6 +245,15 @@ router.get('/agent-download', rlDownload, (req, res) => {
   fs.createReadStream(AGENT_EXE_PATH).pipe(res);
 });
 
+// PT-118: the per-machine MSI used by the admin installer. AGENT_MSI_URL, else
+// the MSI next to the exe in the same release (stable name since 1.0.2).
+const AGENT_MSI_URL = process.env.AGENT_MSI_URL
+  || (AGENT_DOWNLOAD_URL && AGENT_DOWNLOAD_URL.endsWith('/ProductivityAgent.exe') ? AGENT_DOWNLOAD_URL.replace(/ProductivityAgent\.exe$/, 'TechlogicProductivity.msi') : null);
+router.get('/agent-msi-download', rlDownload, (req, res) => {
+  if (!AGENT_MSI_URL) return res.status(404).json({ error: 'MSI not available (set AGENT_MSI_URL or AGENT_DOWNLOAD_URL).' });
+  res.redirect(302, AGENT_MSI_URL);
+});
+
 // Per-org policy: the company can override the idle threshold; everything else is
 // the global default. The agent applies this on its next /config poll.
 const splitList = (v) => String(v || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 200);

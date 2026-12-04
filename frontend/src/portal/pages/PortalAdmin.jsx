@@ -276,6 +276,7 @@ export default function PortalAdmin() {
   };
   const downloadInstaller = () => downloadBat(`/orgs/organisations/${orgId}/installer.bat`, 'install-techlogic-productivity.bat');
   const downloadUninstaller = () => downloadBat(`/orgs/organisations/${orgId}/uninstaller.bat`, 'uninstall-techlogic-productivity.bat');
+  const downloadAdminInstaller = () => downloadBat(`/orgs/organisations/${orgId}/installer-admin.bat`, 'install-techlogic-productivity-all-users.bat'); // PT-118
   // Fallback for machines whose antivirus blocks the .bat (it downloads an exe and
   // writes a Run-key, which some AV heuristics flag as a dropper). Same agent binary,
   // same enrolment key — the user places it themselves and runs it from a command
@@ -593,6 +594,11 @@ export default function PortalAdmin() {
                 <button onClick={downloadInstaller} className="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm font-medium">Download installer (.bat)</button>
                 <button onClick={downloadUninstaller} className="rounded-lg border border-gray-300 hover:bg-gray-50 text-gray-700 px-4 py-2 text-sm">Download uninstaller (.bat)</button>
               </div>
+            </div>
+            <div className="rounded-lg border border-gray-200 p-3">
+              <div className="text-sm font-medium text-gray-800">Recommended with admin rights: install for all users</div>
+              <div className="text-xs text-gray-500 mt-1 mb-2">Run as administrator, or push with your RMM tool using <span className="font-mono">/quiet</span>. Installs for every Windows user on the PC, protected from staff, with blocked websites and automatic updates. Replaces the per-user install and keeps each PC's history.</div>
+              <button onClick={downloadAdminInstaller} className="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm font-medium">Download admin installer (.bat)</button>
             </div>
             <div className="rounded-lg border border-teal-200 bg-teal-50 p-3">
               <div className="text-sm font-medium text-teal-900">Deploying to many PCs, or have security tools?</div>

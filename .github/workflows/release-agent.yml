@@ -98,6 +98,8 @@ jobs:
           dotnet build installer/msi -c Release --nologo -p:AgentExe=$PWD/publish/ProductivityAgent.exe -p:ProductVersion=${{ env.VERSION }}
           New-Item -ItemType Directory -Force publish-msi | Out-Null
           Copy-Item installer/msi/bin/x64/Release/TechlogicProductivity.msi publish-msi/TechlogicProductivity-${{ env.VERSION }}.msi
+          # PT-118: stable name so releases/latest/download/TechlogicProductivity.msi always works.
+          Copy-Item installer/msi/bin/x64/Release/TechlogicProductivity.msi publish-msi/TechlogicProductivity.msi
 
       - name: Sign MSI (F1)
         if: env.IS_RELEASE == 'true' && env.HAS_SIGNING == 'true'

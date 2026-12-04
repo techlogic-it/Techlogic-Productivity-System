@@ -524,3 +524,28 @@ public class JiggleDetectorTests
         Assert.False(d.Suspected(T0.AddSeconds(50), 300));
     }
 }
+
+public class BrowserPolicyTests
+{
+    [Fact]
+    public void Our_entries_are_replaced_and_the_customers_kept_in_order()
+    {
+        var existing = new[] { "gambling.com", "youtube.com", "old.example" };
+        var merged = BrowserPolicy.Merge(existing, previouslyOurs: new[] { "youtube.com", "old.example" }, ours: new[] { "youtube.com", "tiktok.com" });
+        Assert.Equal(new[] { "gambling.com", "youtube.com", "tiktok.com" }, merged);
+    }
+
+    [Fact]
+    public void Turning_blocking_off_removes_only_ours()
+    {
+        var merged = BrowserPolicy.Merge(new[] { "gambling.com", "youtube.com" }, new[] { "youtube.com" }, Array.Empty<string>());
+        Assert.Equal(new[] { "gambling.com" }, merged);
+    }
+
+    [Fact]
+    public void Firefox_gets_match_patterns_for_the_site_and_its_subdomains()
+    {
+        var firefox = BrowserPolicy.Browsers.Single(b => b.Key.Contains("Firefox"));
+        Assert.Equal(new[] { "*://youtube.com/*", "*://*.youtube.com/*" }, firefox.Patterns("youtube.com"));
+    }
+}

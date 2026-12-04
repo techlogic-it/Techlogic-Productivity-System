@@ -40,6 +40,10 @@ internal static class Program
         if (args.Any(a => a.Equals("--watchdog", StringComparison.OrdinalIgnoreCase)))
             return Watchdog.Run(args);
 
+        // PT-118: the per-machine service (MSI) and its one-shot test mode.
+        if (args.Any(a => a.Equals("--service", StringComparison.OrdinalIgnoreCase) || a.Equals("--service-once", StringComparison.OrdinalIgnoreCase)))
+            return MachineService.Run(args);
+
         AgentLog.Init();
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             AgentLog.Error(LogCode.Unhandled, $"unhandled exception (terminating: {e.IsTerminating})", e.ExceptionObject as Exception);
@@ -175,6 +179,7 @@ internal static class Program
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; context.ExitThread(); };
                 RequestExit = context.ExitFromAnyThread; // F5: restart into an update
                 AgentLog.Info(LogCode.Startup, "running: capture started, enrolment and policy continue in the background");
+                PerUserCleanup.RunIfPerMachine(); // PT-118
                 Application.Run(context);
             }
 

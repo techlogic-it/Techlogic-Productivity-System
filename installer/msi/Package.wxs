@@ -50,6 +50,13 @@
     <ComponentGroup Id="Agent" Directory="INSTALLFOLDER">
       <Component Id="AgentExe" Bitness="always64">
         <File Id="ProductivityAgentExe" Source="$(var.AgentExe)" Name="ProductivityAgent.exe" KeyPath="yes" />
+        <!-- PT-118: per-machine service (blocked websites, signed updates). LocalSystem, restarts on failure. -->
+        <ServiceInstall Id="MachineService" Name="TechlogicProductivity" DisplayName="Techlogic Productivity"
+          Description="Applies your company's Techlogic Productivity settings to this PC (blocked websites, updates)."
+          Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Arguments="--service" Vital="yes">
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="10" ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="MachineServiceControl" Name="TechlogicProductivity" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="TechlogicProductivity" Type="string" Value="&quot;[INSTALLFOLDER]ProductivityAgent.exe&quot;" />
       </Component>
       <Component Id="TaskXml" Bitness="always64">
