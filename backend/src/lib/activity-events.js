@@ -48,6 +48,7 @@ export function validateActivityEvents(list, { now = new Date(), maxAgeDays = 90
       endTime: end,
       durationSec: dur,
       isIdle: !!e.isIdle,
+      suspectedAuto: !!e.isIdle && !!e.suspectedAuto, // PT-111
     });
   });
   return { valid, rejected };

@@ -453,3 +453,40 @@ internal static class OfficeHours
         return true;
     }
 }
+
+// PT-111: suspected mouse jiggler. A jiggler (USB stick or app) keeps moving
+// the pointer, so Windows never sees the PC as idle. Over the idle window
+// (default 5 minutes) it is suspected when:
+//   - there was input in at least `minInputs` samples, and
+//   - every sample with input also moved the pointer (no typing, clicks or
+//     scrolling: those are input without pointer movement), and
+//   - the pointer never left a small box (`boxPx`).
+// Typing, clicking, scrolling or real mouse use breaks one of the rules.
+// Limits: a jiggler that draws big circles, or moves and returns between two
+// samples, is not caught; screenshots remain the fallback.
+internal sealed class JiggleDetector
+{
+    private readonly record struct Sample(DateTime At, int X, int Y, bool Input, bool Moved);
+    private readonly Queue<Sample> _samples = new();
+    private (int X, int Y)? _last;
+
+    public void Observe(DateTime at, int x, int y, bool inputSinceLast)
+    {
+        // The first sample has nothing to compare with: do not count it as typing.
+        var moved = _last is not { } l || l.X != x || l.Y != y;
+        _last = (x, y);
+        _samples.Enqueue(new Sample(at, x, y, inputSinceLast, moved));
+        while (_samples.Count > 0 && (at - _samples.Peek().At).TotalMinutes > 60) _samples.Dequeue();
+    }
+
+    public bool Suspected(DateTime now, int windowSec, int boxPx = 50, int minInputs = 6)
+    {
+        var from = now.AddSeconds(-windowSec);
+        var win = _samples.Where(s => s.At >= from).ToList();
+        if (win.Count < 2 || (now - win[0].At).TotalSeconds < windowSec * 0.9) return false; // not enough history
+        var inputs = win.Where(s => s.Input).ToList();
+        if (inputs.Count < minInputs) return false;
+        if (inputs.Any(s => !s.Moved)) return false; // typing, clicking or scrolling
+        return win.Max(s => s.X) - win.Min(s => s.X) <= boxPx && win.Max(s => s.Y) - win.Min(s => s.Y) <= boxPx;
+    }
+}

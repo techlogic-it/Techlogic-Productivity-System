@@ -933,7 +933,7 @@ internal sealed class Agent
         try { spooled = Spool.ReadAll(_cfg.SpoolPath); } catch { spooled = new(); }
         var oldest = spooled.Count > 0 && DateTime.TryParse(spooled[0].startTime, null, System.Globalization.DateTimeStyles.RoundtripKind, out var o) ? o.ToUniversalTime().ToString("O") : null;
         var (code, message, at) = AgentHealth.LastLogged;
-        string sessionState = _locked ? "locked" : Capture.GetIdleSeconds() >= policy.IdleThresholdSec ? "idle" : "active";
+        string sessionState = _locked ? "locked" : (Capture.GetIdleSeconds() >= policy.IdleThresholdSec || _jiggleSuspected) ? "idle" : "active";
         return new
         {
             agentVersion = AgentInfo.Version,
@@ -968,6 +968,11 @@ internal sealed class Agent
     // Drops the open interval without recording it (used while disabled/retired).
     public void DiscardCurrent() { lock (_sync) _current = null; }
 
+    // PT-111: jiggler detection state (sampler thread only).
+    private readonly JiggleDetector _jiggle = new();
+    private uint _lastInputTick;
+    private volatile bool _jiggleSuspected;
+
     // OH1: outside office hours with "don't track": close the open interval at
     // the boundary (the time before it was inside hours) and record nothing more.
     public bool OutsideHoursPaused => _policy.Current.PausedOutsideHours(AgentClock.UtcNow);
@@ -1001,7 +1006,28 @@ internal sealed class Agent
         var tick = AgentClock.TickMs;
         var awake = AgentClock.AwakeMs;
 
-        lock (_sync) Record(fg, title, isIdle, now, tick, awake, policy);
+        // PT-111: input that is only a pointer wobbling in a small box counts as away.
+        var lastInput = Capture.GetLastInputTick();
+        var inputSinceLast = lastInput != _lastInputTick;
+        _lastInputTick = lastInput;
+        var jiggle = false;
+        if (Capture.TryGetCursor(out var cx, out var cy))
+        {
+            _jiggle.Observe(now, cx, cy, inputSinceLast);
+            jiggle = !isIdle && _jiggle.Suspected(now, policy.IdleThresholdSec);
+        }
+        if (jiggle != _jiggleSuspected)
+        {
+            AgentLog.Info(LogCode.Policy, jiggle ? "suspected mouse jiggler: counting as away" : "real input again: jiggler suspicion cleared");
+            _jiggleSuspected = jiggle;
+        }
+        isIdle |= jiggle;
+
+        lock (_sync)
+        {
+            Record(fg, title, isIdle, now, tick, awake, policy);
+            if (jiggle && _current is { IsIdle: true }) _current.SuspectedAuto = true;
+        }
     }
 
     private void Record((string ProcessName, string? WindowTitle) fg, string? title, bool isIdle, DateTime now, long tick, long awake, Policy policy)
@@ -1122,6 +1148,7 @@ internal sealed class Agent
             endTime = end.ToString("O"),
             durationSec = dur,
             isIdle = _current.IsIdle,
+            suspectedAuto = _current.IsIdle && _current.SuspectedAuto,
         });
         _current = null;
     }
@@ -1487,6 +1514,7 @@ internal sealed class Segment
     public string? WindowTitle { get; set; }
     public bool IsIdle { get; }
     public DateTime Start { get; }
+    public bool SuspectedAuto { get; set; } // PT-111: idle because of a suspected mouse jiggler
     public Segment(string p, string? t, bool idle, DateTime start) { ProcessName = p; WindowTitle = t; IsIdle = idle; Start = start; }
 }
 
@@ -1499,6 +1527,7 @@ internal sealed class Event
     public string endTime { get; set; } = "";
     public int durationSec { get; set; }
     public bool isIdle { get; set; }
+    public bool suspectedAuto { get; set; } // PT-111
 }
 
 // ── Identity: the Windows user SID (immutable across renames) ─────────────────
@@ -1645,6 +1674,26 @@ internal static class Capture
         return (proc, title?.Replace("{tick}", ((int)t).ToString()));
     }
 #endif
+
+    // PT-111: tick of the last keyboard/mouse input, and the pointer position.
+    public static uint GetLastInputTick()
+    {
+        try
+        {
+            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+            return GetLastInputInfo(ref lii) ? lii.dwTime : 0;
+        }
+        catch { return 0; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X; public int Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT p);
+    public static bool TryGetCursor(out int x, out int y)
+    {
+        x = y = 0;
+        try { if (!GetCursorPos(out var p)) return false; x = p.X; y = p.Y; return true; }
+        catch { return false; }
+    }
 
     public static int GetIdleSeconds()
     {

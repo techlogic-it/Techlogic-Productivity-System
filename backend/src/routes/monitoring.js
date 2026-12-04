@@ -510,6 +510,7 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
       endTime: e.endTime,
       durationSec: e.durationSec,
       isIdle: e.isIdle,
+      suspectedAuto: e.suspectedAuto, // PT-111
       clientEventId: e.clientEventId,
     };
   });

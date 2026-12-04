@@ -476,7 +476,7 @@ export default function PortalEmployee() {
                       <div className="min-w-0">
                         <div className="flex items-baseline gap-2">
                           <span className="text-xs text-gray-400 tabular-nums shrink-0">{fmtTime(e.startTime)}</span>
-                          <span className={`text-sm font-medium truncate ${e.isIdle ? 'text-gray-400' : 'text-gray-800'}`}>{locked ? 'Locked' : e.isIdle ? 'Idle' : (e.resolvedDisplayName || e.processName)}</span>
+                          <span className={`text-sm font-medium truncate ${e.isIdle ? 'text-gray-400' : 'text-gray-800'}`}>{locked ? 'Locked' : e.isIdle && e.suspectedAuto ? 'Away (suspected mouse jiggler)' : e.isIdle ? 'Idle' : (e.resolvedDisplayName || e.processName)}</span>
                           {shot && (shot.url ? (
                             <button title={`Screenshot near ${fmtTime(shot.capturedAt)}`}
                               className="shrink-0 text-gray-300 hover:text-teal-600" onClick={(ev) => { ev.stopPropagation(); openViewer(shot); }}>📷</button>

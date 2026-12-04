@@ -487,3 +487,40 @@ public class ScreenshotWindowTests
     [Fact]
     public void No_window_means_always() => Assert.True(new Policy().InScreenshotWindow(Utc("2026-12-02T02:00:00Z")));
 }
+
+public class JiggleDetectorTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 4, 10, 0, 0, DateTimeKind.Utc);
+
+    // One sample every 5 s for 5 minutes. pos(i) and input(i) describe each sample.
+    private static bool Run(Func<int, (int x, int y)> pos, Func<int, bool> input)
+    {
+        var d = new JiggleDetector();
+        for (var i = 0; i <= 60; i++) { var (x, y) = pos(i); d.Observe(T0.AddSeconds(5 * i), x, y, input(i)); }
+        return d.Suspected(T0.AddSeconds(300), 300);
+    }
+
+    [Fact]
+    public void Jiggler_wobbling_in_a_small_box_is_suspected() =>
+        Assert.True(Run(i => (500 + (i % 2) * 3, 400), _ => true));
+
+    [Fact]
+    public void Typing_without_moving_the_mouse_is_not() =>
+        Assert.False(Run(_ => (500, 400), _ => true));
+
+    [Fact]
+    public void Real_mouse_use_across_the_screen_is_not() =>
+        Assert.False(Run(i => (100 + i * 20, 300 + i * 5), _ => true));
+
+    [Fact]
+    public void A_click_or_keypress_without_movement_clears_it() =>
+        Assert.False(Run(i => i == 30 ? (500 + (29 % 2) * 3, 400) : (500 + (i % 2) * 3, 400), _ => true));
+
+    [Fact]
+    public void Not_enough_history_is_not_suspected()
+    {
+        var d = new JiggleDetector();
+        for (var i = 0; i <= 10; i++) d.Observe(T0.AddSeconds(5 * i), 500 + (i % 2) * 3, 400, true);
+        Assert.False(d.Suspected(T0.AddSeconds(50), 300));
+    }
+}
