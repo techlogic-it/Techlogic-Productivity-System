@@ -907,6 +907,10 @@ model MonitoringSetting {
   // ("HH:mm"); both null = whenever screenshots are on.
   screenshotStart String?
   screenshotEnd   String?
+  // PT-110: sites blocked on PCs with the admin (per-machine) install.
+  blockingEnabled Boolean @default(false)
+  blockingMode    String  @default("OFFICE_HOURS") // ALWAYS | OFFICE_HOURS
+  blockedSites    String? // one domain per line
   // Seconds of no keyboard/mouse before the agent flags activity as idle. null =
   // use the global default (MON_IDLE_THRESHOLD_SEC, 300). Delivered to the agent
   // via /config; takes effect on its next config poll.

@@ -16,6 +16,8 @@ import { cachedReleases, recordUpdateReports } from '../lib/release-store.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
 import { outsideHoursFor, filterUpload, isOfficeTime, agentOfficeHours, inScreenshotWindow } from '../lib/outside-hours.js';
+import { normaliseSites, blockingActive } from '../lib/site-blocking.js';
+import { officeConfigFor } from '../lib/monitoring-rollup.js';
 import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
 import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
 import { enrollGuard, keyUsable } from '../lib/enroll-guard.js';
@@ -184,6 +186,28 @@ router.get('/agent-download.sha256', (req, res) => {
   const hash = crypto.createHash('sha256').update(fs.readFileSync(AGENT_EXE_PATH)).digest('hex');
   res.type('text/plain').send(`${hash}  ProductivityAgent.exe\n`);
 });
+
+// PT-110/PT-118: what the per-machine service on a PC applies. Authenticated
+// by the company enrolment key (the service runs as SYSTEM and has no user
+// token). Returns the block list when it applies right now, and a signed
+// update for the per-machine install when one is rolled out to it.
+router.get('/machine-policy', rlInstall, asyncHandler(async (req, res) => {
+  const raw = req.get('x-enrollment-key');
+  if (!raw) return res.status(401).json({ error: 'X-Enrollment-Key header is required' });
+  const key = await prisma.enrollmentKey.findUnique({ where: { keyHash: hashEnrollmentKey(String(raw)) } });
+  if (!key || !key.isActive || !key.organisationId) return res.status(401).json({ error: 'Invalid or inactive enrollment key' });
+  const setting = await prisma.monitoringSetting.findUnique({ where: { organisationId: key.organisationId }, select: { blockingEnabled: true, blockingMode: true, blockedSites: true } });
+  const cfg = await officeConfigFor(key.organisationId, null);
+  const block = blockingActive(setting, cfg);
+  const deviceName = String(req.query.device || '').slice(0, 100);
+  const version = String(req.query.version || '');
+  let update = null;
+  if (deviceName && version) {
+    const releases = (await cachedReleases()).filter((r) => r.signed !== false);
+    update = chooseOffer({ device: { id: `machine:${key.organisationId}:${deviceName.toUpperCase()}`, updateRing: 'stable' }, agentVersion: version, releases });
+  }
+  res.json({ blockedSites: block ? normaliseSites(setting?.blockedSites) : [], blockingEnabled: !!setting?.blockingEnabled, blockingMode: setting?.blockingMode || 'OFFICE_HOURS', update, checkAgainSec: 300 });
+}));
 
 // F3: the installer reports every run. Authenticated by the company's
 // enrolment key (the installer has nothing else). Shown on the Devices page.
