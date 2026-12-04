@@ -71,6 +71,7 @@ export default function PortalSettings() {
       const { data } = await portalApi.put(`/monitoring/settings${q}`, {
         organisationId: orgId || undefined,
         officeStart: s.officeStart, officeEnd: s.officeEnd, workingDays: s.workingDays, timezone: s.timezone,
+        outsideHours: s.outsideHours || 'OVERTIME',
         idleThresholdSec: s.idleThresholdSec === '' || s.idleThresholdSec == null ? null : Number(s.idleThresholdSec),
       });
       setS(data); setMsg('Saved');
@@ -203,7 +204,7 @@ export default function PortalSettings() {
 
       {!s ? <div className="text-gray-400 text-sm">Loading…</div> : (
         <>
-          <Card title="Office hours" subtitle="Activity inside office hours counts toward productivity; outside it is overtime.">
+          <Card title="Office hours" subtitle="Activity inside office hours counts toward productivity. Choose below what happens outside them.">
             <div className="flex gap-4 mb-4">
               <div className="flex-1">
                 <label className="block text-sm text-gray-600 mb-1">Office start</label>
@@ -222,6 +223,13 @@ export default function PortalSettings() {
             </div>
             <label className="block text-sm text-gray-600 mb-1">Timezone</label>
             <input value={s.timezone} onChange={(e) => setS({ ...s, timezone: e.target.value })} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm mb-4" />
+            <label className="block text-sm text-gray-600 mb-1">Outside office hours</label>
+            <select value={s.outsideHours || 'OVERTIME'} onChange={(e) => setS({ ...s, outsideHours: e.target.value })}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm mb-1">
+              <option value="OVERTIME">Track and mark as overtime</option>
+              <option value="IGNORE">Don't track</option>
+            </select>
+            <p className="text-xs text-gray-400 mb-4">"Don't track" pauses monitoring outside office hours and on non-working days: no apps, screenshots or sign-in events are recorded. You can change this for one person on their page.</p>
             <label className="block text-sm text-gray-600 mb-1">Idle timeout (minutes)</label>
             <input
               type="number" min="1" max="120" placeholder="5 (default)"

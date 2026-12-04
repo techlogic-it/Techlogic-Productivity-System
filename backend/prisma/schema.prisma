@@ -609,6 +609,8 @@ model MonitoredEmployee {
   organisation    Organisation?    @relation(fields: [organisationId], references: [id])
   groupId         String?
   group           Group?           @relation(fields: [groupId], references: [id])
+  // OH1: this person's own outside-hours choice; null = follow the company.
+  outsideHours    String?
   customerId      String?
   userId          String?
   // Optional "primary device" association; events also carry their own deviceId.
@@ -897,6 +899,8 @@ model MonitoringSetting {
   officeEnd      String        @default("18:00")
   workingDays    String        @default("1,2,3,4,5") // comma-separated, 1=Mon â€¦ 7=Sun
   timezone       String        @default("Europe/London") // IANA tz name
+  // OH1: outside office hours, OVERTIME (track, report as overtime) or IGNORE (do not track).
+  outsideHours   String        @default("OVERTIME")
   // Seconds of no keyboard/mouse before the agent flags activity as idle. null =
   // use the global default (MON_IDLE_THRESHOLD_SEC, 300). Delivered to the agent
   // via /config; takes effect on its next config poll.

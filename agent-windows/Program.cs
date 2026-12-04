@@ -389,7 +389,8 @@ internal static class Program
             // Disabled or retired (A2), or not monitored (A11): capture nothing.
             var paused = agent.Mode != DeviceMode.Active || agent.NotMonitored;
             if (paused) agent.DiscardCurrent();
-            else Guard("sample", agent.SampleOnce);
+            else if (agent.OutsideHoursPaused) agent.PauseOutsideHours(); // OH1
+            else { agent.InsideOfficeHours(); Guard("sample", agent.SampleOnce); }
             HangMonitor.Beat("sample");
             // D3: the watchdog treats a health file older than 3 minutes as frozen.
             // Written while paused too: otherwise the watchdog restarts a paused
@@ -431,7 +432,7 @@ internal static class Program
             try { await Task.Delay(TimeSpan.FromSeconds(5), token); }
             catch (TaskCanceledException) { break; }
             var p = policy.Current;
-            if (!p.CollectScreenshots || !agent.HasToken || agent.Mode != DeviceMode.Active) continue;
+            if (!p.CollectScreenshots || !agent.HasToken || agent.Mode != DeviceMode.Active || agent.OutsideHoursPaused) continue; // OH1
             if ((DateTime.UtcNow - last).TotalSeconds < p.ScreenshotIntervalSec) continue;
             last = DateTime.UtcNow;
             await GuardAsync("screenshot", agent.CaptureAndUploadScreenshot);
@@ -568,6 +569,13 @@ internal static class Program
             if (p.TryGetProperty("screenshotExcludedKeywords", out var sek) && sek.ValueKind == JsonValueKind.Array)
                 policy.ScreenshotExcludedKeywords = sek.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
             if (p.TryGetProperty("showTrayIcon", out var sti) && sti.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.ShowTrayIcon = sti.GetBoolean(); // A12/H5
+            // OH1: outside office hours.
+            if (p.TryGetProperty("outsideHours", out var oh) && oh.ValueKind == JsonValueKind.String) policy.OutsideHours = oh.GetString() ?? "OVERTIME";
+            if (p.TryGetProperty("officeStart", out var os) && os.ValueKind == JsonValueKind.String) policy.OfficeStart = os.GetString() ?? policy.OfficeStart;
+            if (p.TryGetProperty("officeEnd", out var oe) && oe.ValueKind == JsonValueKind.String) policy.OfficeEnd = oe.GetString() ?? policy.OfficeEnd;
+            if (p.TryGetProperty("timezone", out var tzp) && tzp.ValueKind == JsonValueKind.String) policy.Timezone = tzp.GetString() ?? policy.Timezone;
+            if (p.TryGetProperty("workingDays", out var wd) && wd.ValueKind == JsonValueKind.Array)
+                policy.WorkingDays = wd.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number).Select(x => x.GetInt32()).ToList();
             if (p.TryGetProperty("debugLogging", out var dl) && dl.ValueKind is JsonValueKind.True or JsonValueKind.False) policy.DebugLogging = dl.GetBoolean();
         }
         catch (Exception ex)
@@ -955,6 +963,22 @@ internal sealed class Agent
 
     // Drops the open interval without recording it (used while disabled/retired).
     public void DiscardCurrent() { lock (_sync) _current = null; }
+
+    // OH1: outside office hours with "don't track": close the open interval at
+    // the boundary (the time before it was inside hours) and record nothing more.
+    public bool OutsideHoursPaused => _policy.Current.PausedOutsideHours(AgentClock.UtcNow);
+    private bool _outsideHoursLogged;
+    public void PauseOutsideHours()
+    {
+        lock (_sync) { if (_current is not null) { CloseSegment(AgentClock.UtcNow); _titles.Reset(); } }
+        if (!_outsideHoursLogged) { AgentLog.Info(LogCode.Policy, "outside office hours: tracking paused until office hours start"); _outsideHoursLogged = true; }
+    }
+    public void InsideOfficeHours()
+    {
+        if (!_outsideHoursLogged) return;
+        _outsideHoursLogged = false;
+        AgentLog.Info(LogCode.Policy, "office hours: tracking resumed");
+    }
 
     public void SampleOnce()
     {

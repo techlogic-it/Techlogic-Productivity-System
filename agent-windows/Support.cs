@@ -239,6 +239,18 @@ internal sealed class Policy
         if (ScreenshotExcludedApps.Any(a => string.Equals(a, processName, StringComparison.OrdinalIgnoreCase))) return true;
         return title is not null && ScreenshotExcludedKeywords.Any(k => k.Length > 0 && title.Contains(k, StringComparison.OrdinalIgnoreCase));
     }
+    // OH1: outside office hours, "OVERTIME" (keep tracking) or "IGNORE" (pause).
+    // Office hours are the person's (team overrides applied), local to Timezone.
+    public string OutsideHours { get; set; } = "OVERTIME";
+    public string OfficeStart { get; set; } = "08:00";
+    public string OfficeEnd { get; set; } = "18:00";
+    public List<int> WorkingDays { get; set; } = new() { 1, 2, 3, 4, 5 };
+    public string Timezone { get; set; } = "Europe/London";
+
+    // OH1: true when capture must pause now because it is outside office hours.
+    public bool PausedOutsideHours(DateTime utcNow) =>
+        string.Equals(OutsideHours, "IGNORE", StringComparison.OrdinalIgnoreCase) && !OfficeHours.IsInside(utcNow, this);
+
     // Server's policy id (D1), echoed in the heartbeat so the server can say "refresh".
     public string? Version { get; set; }
     // Server switch for Debug-level logging on this company's agents (I1).
@@ -395,5 +407,32 @@ internal static class Spool
             return json is null ? null : JsonSerializer.Deserialize<T>(json);
         }
         catch { return null; }
+    }
+}
+
+// OH1: is an instant inside the policy's office hours? Pure, for tests.
+internal static class OfficeHours
+{
+    public static bool IsInside(DateTime utc, Policy p)
+    {
+        TimeZoneInfo tz;
+        // Unknown zone or bad times: do not pause. The server still drops
+        // anything outside office hours, so nothing is stored either way.
+        try { tz = TimeZoneInfo.FindSystemTimeZoneById(p.Timezone); } catch { return true; }
+        if (!TryMinutes(p.OfficeStart, out var start) || !TryMinutes(p.OfficeEnd, out var end)) return true;
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz);
+        var isoDay = local.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)local.DayOfWeek;
+        if (!p.WorkingDays.Contains(isoDay)) return false;
+        var minute = local.Hour * 60 + local.Minute;
+        return minute >= start && minute < end;
+    }
+
+    private static bool TryMinutes(string? hhmm, out int minutes)
+    {
+        minutes = 0;
+        var parts = (hhmm ?? "").Split(':');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var h) || !int.TryParse(parts[1], out var m) || h is < 0 or > 23 || m is < 0 or > 59) return false;
+        minutes = h * 60 + m;
+        return true;
     }
 }
