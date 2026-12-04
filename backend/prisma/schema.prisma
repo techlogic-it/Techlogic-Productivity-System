@@ -804,6 +804,8 @@ model ActivityEvent {
   endTime       DateTime
   durationSec   Int
   isIdle        Boolean           @default(false)
+  // PT-111: away because a mouse jiggler was suspected (agent 1.0.2+).
+  suspectedAuto Boolean @default(false)
   clientEventId String            @unique // agent-assigned UUID for idempotent uploads
   createdAt     DateTime          @default(now())
 
