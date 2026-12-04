@@ -114,3 +114,11 @@ export function localMidnightUtc(dateStr, timezone) {
   }
   return t;
 }
+
+// PT-103: [start, end) of a local calendar day as UTC Dates, for queries that
+// must follow the company's day rather than the UTC day.
+export function localDayWindow(dateStr, timezone) {
+  const next = new Date(`${dateStr}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return { start: new Date(localMidnightUtc(dateStr, timezone)), end: new Date(localMidnightUtc(next.toISOString().slice(0, 10), timezone)) };
+}

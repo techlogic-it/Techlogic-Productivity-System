@@ -59,3 +59,13 @@ test('local midnight in London summer time', () => {
   assert.equal(new Date(localMidnightUtc('2026-07-01', 'Europe/London')).toISOString(), '2026-06-30T23:00:00.000Z');
   assert.equal(new Date(localMidnightUtc('2026-12-01', 'Europe/London')).toISOString(), '2026-12-01T00:00:00.000Z');
 });
+
+import { localDayWindow } from '../src/lib/data-gaps.js';
+test('PT-103: a screenshot day is the company\'s local day, not the UTC day', () => {
+  const summer = localDayWindow('2026-07-01', 'Europe/London');
+  assert.equal(summer.start.toISOString(), '2026-06-30T23:00:00.000Z');
+  assert.equal(summer.end.toISOString(), '2026-07-01T23:00:00.000Z');
+  const winter = localDayWindow('2026-12-01', 'Europe/London');
+  assert.equal(winter.start.toISOString(), '2026-12-01T00:00:00.000Z');
+  assert.equal(winter.end.toISOString(), '2026-12-02T00:00:00.000Z');
+});

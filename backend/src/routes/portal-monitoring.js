@@ -30,7 +30,9 @@ import { DEFAULT_RULES, rulesFor } from '../lib/alerts.js';
 import { acknowledgeAlert } from '../lib/alert-lifecycle.js';
 import { stateMessage, errorMessage } from '../lib/health-messages.js';
 import { isOutdated, CURRENT_AGENT_VERSION } from '../lib/gap-report.js';
-import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, GAP_LABEL } from '../lib/data-gaps.js';
+import { gapPeriods, subtractCovered, coveragePct, localMidnightUtc, localDayWindow, GAP_LABEL } from '../lib/data-gaps.js';
+// PT-103: one every 30 s for 24 h; far above any real interval.
+const MAX_SCREENSHOTS_PER_DAY = 2880;
 import { validateSnooze, REASON_LABEL, ukBankHolidays, HOLIDAY_CALENDARS } from '../lib/snooze.js';
 import { coverageOverview } from '../lib/coverage.js';
 import { parseRoles } from '../lib/notification-prefs.js';
@@ -939,21 +941,23 @@ router.get(
 
     const inScope = await prisma.monitoredEmployee.findFirst({
       where: { id: employeeId, ...scopeFor(req.portalUser) },
-      select: { id: true },
+      select: { id: true, organisationId: true },
     });
     if (!inScope) return res.status(404).json({ error: 'Employee not found in your scope' });
 
+    // PT-103: the whole local day (company time zone), not the first 500 of a
+    // UTC day: oldest-first with a 500 cap hid every afternoon screenshot.
     const where = { employeeId };
     if (date) {
-      const start = dateOnly(date);
-      const end = new Date(start); end.setUTCDate(end.getUTCDate() + 1);
+      const tz = (await getMonitoringSettings(inScope.organisationId))?.timezone || 'Europe/London';
+      const { start, end } = localDayWindow(String(date).slice(0, 10), tz);
       where.capturedAt = { gte: start, lt: end };
     }
 
     const shots = await prisma.monitoredScreenshot.findMany({
       where,
       orderBy: { capturedAt: 'asc' },
-      take: 500,
+      take: MAX_SCREENSHOTS_PER_DAY,
     });
 
     const providerCaller = isProviderRole(req.portalUser.role);
