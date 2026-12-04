@@ -438,3 +438,33 @@ public class MachineConfigTests
         Assert.Equal(@"C:\Users\x\AppData\Local\TechlogicProductivity", Config.DefaultDataDir(@"C:\Users\x\AppData\Local\TechlogicProductivity", _ => true));
     }
 }
+
+public class OfficeHoursTests
+{
+    private static Policy P(string mode = "IGNORE") => new()
+    {
+        OutsideHours = mode, OfficeStart = "09:00", OfficeEnd = "17:00",
+        WorkingDays = new() { 1, 2, 3, 4, 5 }, Timezone = "Europe/London",
+    };
+    private static DateTime Utc(string iso) => DateTime.Parse(iso, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+
+    [Theory]
+    [InlineData("2026-12-01T09:00:00Z", true)]   // Tuesday, GMT
+    [InlineData("2026-12-01T08:59:00Z", false)]
+    [InlineData("2026-12-01T17:00:00Z", false)]  // end is exclusive
+    [InlineData("2026-12-05T12:00:00Z", false)]  // Saturday
+    [InlineData("2026-07-01T08:30:00Z", true)]   // 09:30 BST
+    public void Inside_follows_days_hours_and_zone(string iso, bool inside) => Assert.Equal(inside, OfficeHours.IsInside(Utc(iso), P()));
+
+    [Fact]
+    public void Only_ignore_pauses_and_bad_settings_never_pause()
+    {
+        var evening = Utc("2026-12-01T20:00:00Z");
+        Assert.True(P().PausedOutsideHours(evening));
+        Assert.False(P("OVERTIME").PausedOutsideHours(evening));
+        var bad = P(); bad.Timezone = "Nowhere/Nothing";
+        Assert.False(bad.PausedOutsideHours(evening));
+        bad = P(); bad.OfficeStart = "nine";
+        Assert.False(bad.PausedOutsideHours(evening));
+    }
+}

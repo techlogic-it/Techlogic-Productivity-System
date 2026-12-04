@@ -15,6 +15,7 @@ import { chooseOffer } from '../lib/agent-updates.js';
 import { cachedReleases, recordUpdateReports } from '../lib/release-store.js';
 import prisma from '../prisma.js';
 import { validateSessionEvents } from '../lib/session-events.js';
+import { outsideHoursFor, filterUpload, isOfficeTime, agentOfficeHours } from '../lib/outside-hours.js';
 import { validateActivityEvents, clockSkewMs } from '../lib/activity-events.js';
 import { machineIdFor, pruneDeviceTokens } from '../lib/device-identity.js';
 import { enrollGuard, keyUsable } from '../lib/enroll-guard.js';
@@ -250,7 +251,7 @@ async function policyForDevice(device) {
     const person = await prisma.monitoredEmployee.findFirst({
       where: device.ownerEmployeeId ? { id: device.ownerEmployeeId } : { primaryDeviceId: device.id, isActive: true },
       orderBy: { updatedAt: 'desc' },
-      select: { groupId: true },
+      select: { groupId: true, outsideHours: true },
     });
     const team = person?.groupId
       ? await prisma.group.findUnique({ where: { id: person.groupId }, select: { screenshotsEnabled: true, collectWindowTitles: true } })
@@ -267,6 +268,10 @@ async function policyForDevice(device) {
     policy.screenshotExcludedKeywords = splitList(setting?.screenshotExcludedKeywords);
     // Work-tracker widget: purely opt-in, no external dependency to gate on.
     policy.workTrackerEnabled = !!setting?.workTrackerEnabled;
+    // OH1: outside office hours. With IGNORE the agent pauses outside these hours.
+    const oh = await outsideHoursFor(device.organisationId, person);
+    policy.outsideHours = oh.mode;
+    Object.assign(policy, agentOfficeHours(oh.cfg));
   }
   return policy;
 }
@@ -512,7 +517,13 @@ router.post('/ingest', authenticateAgent, rlIngest, asyncHandler(async (req, res
   if (session.rejected.length) {
     console.warn(`[ingest] device ${device.id}: rejected ${session.rejected.length} session event(s): ${session.rejected.slice(0, 3).map((r) => r.reason).join('; ')}`);
   }
-  const sessionRows = session.valid.map((s) => ({
+  // OH1: a person (or company) that does not track outside office hours: keep
+  // only what falls inside them, whatever the agent sent. Everything still
+  // counts as accepted, so the agent clears its spool.
+  const oh = await outsideHoursFor(device.organisationId, emp);
+  const kept = filterUpload({ activity: activityRows, session: session.valid }, oh.mode, oh.cfg);
+  activityRows.splice(0, activityRows.length, ...kept.activity);
+  const sessionRows = kept.session.map((s) => ({
     deviceId: device.id,
     employeeId: emp.id,
     type: s.type,
@@ -609,6 +620,9 @@ router.post('/screenshot', express.json({ limit: '6mb' }), authenticateAgent, rl
   }
 
   const when = capturedAt ? new Date(capturedAt) : new Date();
+  // OH1: never store a screenshot taken outside office hours when they are not tracked.
+  const oh = await outsideHoursFor(device.organisationId, emp);
+  if (oh.mode === 'IGNORE' && !isOfficeTime(when.getTime(), oh.cfg)) return res.json({ stored: false, outsideHours: true });
   const key = `${device.organisationId}/${emp.id}/${when.getTime()}-${device.id}.jpg`;
   // Write to the company's own bucket if it has one, else the platform's. A
   // company with its own bucket never falls back to ours when theirs is broken.

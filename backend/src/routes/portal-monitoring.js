@@ -1,3 +1,4 @@
+import { OUTSIDE_HOURS_MODES } from '../lib/outside-hours.js';
 import crypto from 'crypto';
 import { Router } from 'express';
 import asyncHandler from 'express-async-handler';
@@ -1229,7 +1230,7 @@ router.put(
       dailyDigest, weeklyDigest, digestRecipients,
       screenshotsEnabled, screenshotIntervalSec, workTrackerEnabled,
       screenshotExcludedApps, screenshotExcludedKeywords,
-      collectWindowTitles, showTrayIcon,
+      collectWindowTitles, showTrayIcon, outsideHours,
     } = req.body || {};
     const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/;
     const data = {};
@@ -1244,6 +1245,10 @@ router.put(
     if (screenshotExcludedApps !== undefined) data.screenshotExcludedApps = String(screenshotExcludedApps || '').slice(0, 4000) || null;
     if (collectWindowTitles !== undefined) data.collectWindowTitles = !!collectWindowTitles; // H5
     if (showTrayIcon !== undefined) data.showTrayIcon = !!showTrayIcon; // H5
+    if (outsideHours !== undefined) { // OH1
+      if (!OUTSIDE_HOURS_MODES.includes(outsideHours)) return res.status(400).json({ error: 'outsideHours must be OVERTIME or IGNORE' });
+      data.outsideHours = outsideHours;
+    }
     if (screenshotExcludedKeywords !== undefined) data.screenshotExcludedKeywords = String(screenshotExcludedKeywords || '').slice(0, 4000) || null;
     if (screenshotIntervalSec !== undefined) {
       const n = Number(screenshotIntervalSec);
@@ -1751,9 +1756,15 @@ router.patch(
     });
     if (!target) return res.status(404).json({ error: 'Employee not found in your scope' });
 
-    const { displayName, isActive } = req.body || {};
+    const { displayName, isActive, outsideHours } = req.body || {};
     const data = {};
     if (displayName !== undefined) data.displayName = displayName?.trim() || null;
+    // OH1: per-person outside-hours choice (null = follow the company). Company admins only.
+    if (outsideHours !== undefined) {
+      if (req.portalUser.role === 'GROUP_ADMIN') return res.status(403).json({ error: 'Only a company admin can change this.' });
+      if (outsideHours !== null && !OUTSIDE_HOURS_MODES.includes(outsideHours)) return res.status(400).json({ error: 'outsideHours must be OVERTIME, IGNORE or null' });
+      data.outsideHours = outsideHours;
+    }
     if (isActive !== undefined) {
       // Reactivating a removed user takes a seat — enforce the company limit.
       if (isActive && !target.isActive && target.organisationId) {

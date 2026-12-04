@@ -189,6 +189,17 @@ export default function PortalEmployee() {
     return map;
   }, [events, screenshots]);
 
+  // OH1: this person's outside-office-hours choice ('' = follow the company).
+  const [ohMsg, setOhMsg] = useState('');
+  const saveOutsideHours = async (value) => {
+    setOhMsg('');
+    try {
+      const { data } = await portalApi.patch(`/monitoring/employees/${id}`, { outsideHours: value || null });
+      setEmployee((e) => ({ ...e, outsideHours: data.outsideHours }));
+      setOhMsg('Saved');
+    } catch (e) { setOhMsg(e.response?.data?.error || 'Could not save'); }
+  };
+
   // H5: subject access ZIP; the server logs every export.
   const exportSubjectAccess = async () => {
     const r = await portalApi.get(`/monitoring/employees/${id}/export`, { responseType: 'blob' });
@@ -213,6 +224,18 @@ export default function PortalEmployee() {
             <button onClick={exportSubjectAccess} className="mt-1 text-xs text-teal-700 hover:underline" title="Everything held about this person, as a ZIP (UK GDPR subject access). The export is logged.">
               Export all data (subject access)
             </button>
+          )}
+          {employee && ['ORG_ADMIN', 'PROVIDER_ADMIN', 'PROVIDER_SUPPORT'].includes(user?.role) && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+              <label htmlFor="oh">Outside office hours:</label>
+              <select id="oh" value={employee.outsideHours || ''} onChange={(e) => saveOutsideHours(e.target.value)}
+                className="rounded border border-gray-300 px-2 py-1 text-xs">
+                <option value="">Follow company setting</option>
+                <option value="OVERTIME">Track and mark as overtime</option>
+                <option value="IGNORE">Don't track</option>
+              </select>
+              {ohMsg && <span className={ohMsg === 'Saved' ? 'text-green-600' : 'text-red-600'}>{ohMsg}</span>}
+            </div>
           )}
         </div>
         <div className="flex items-center gap-2 text-sm flex-wrap">
