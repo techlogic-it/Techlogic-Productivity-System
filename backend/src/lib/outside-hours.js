@@ -83,3 +83,19 @@ export function agentOfficeHours(cfg) {
   const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   return { officeStart: hhmm(cfg.startMin), officeEnd: hhmm(cfg.endMin), workingDays: [...cfg.days].sort(), timezone: cfg.timezone };
 }
+
+const hhmmToMin = (v) => {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(v || '').trim());
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+// PT-104 (pure): may a screenshot be taken at this instant? setting holds
+// screenshotStart/End ("HH:mm", local); cfg gives the working days and zone.
+// No window set = always (the screenshot switch alone decides).
+export function inScreenshotWindow(ms, setting, cfg) {
+  const start = hhmmToMin(setting?.screenshotStart);
+  const end = hhmmToMin(setting?.screenshotEnd);
+  if (start == null || end == null || end <= start) return true;
+  const { dayNum, minutesOfDay } = localTimeInfo(new Date(ms), cfg.timezone);
+  return cfg.days.has(dayNum) && minutesOfDay >= start && minutesOfDay < end;
+}

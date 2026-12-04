@@ -433,6 +433,7 @@ internal static class Program
             catch (TaskCanceledException) { break; }
             var p = policy.Current;
             if (!p.CollectScreenshots || !agent.HasToken || agent.Mode != DeviceMode.Active || agent.OutsideHoursPaused) continue; // OH1
+            if (!p.InScreenshotWindow(AgentClock.UtcNow)) continue; // PT-104
             if ((DateTime.UtcNow - last).TotalSeconds < p.ScreenshotIntervalSec) continue;
             last = DateTime.UtcNow;
             await GuardAsync("screenshot", agent.CaptureAndUploadScreenshot);
@@ -573,6 +574,9 @@ internal static class Program
             if (p.TryGetProperty("outsideHours", out var oh) && oh.ValueKind == JsonValueKind.String) policy.OutsideHours = oh.GetString() ?? "OVERTIME";
             if (p.TryGetProperty("officeStart", out var os) && os.ValueKind == JsonValueKind.String) policy.OfficeStart = os.GetString() ?? policy.OfficeStart;
             if (p.TryGetProperty("officeEnd", out var oe) && oe.ValueKind == JsonValueKind.String) policy.OfficeEnd = oe.GetString() ?? policy.OfficeEnd;
+            // PT-104: screenshot window (null clears it).
+            if (p.TryGetProperty("screenshotStart", out var ss)) policy.ScreenshotStart = ss.ValueKind == JsonValueKind.String ? ss.GetString() : null;
+            if (p.TryGetProperty("screenshotEnd", out var se)) policy.ScreenshotEnd = se.ValueKind == JsonValueKind.String ? se.GetString() : null;
             if (p.TryGetProperty("timezone", out var tzp) && tzp.ValueKind == JsonValueKind.String) policy.Timezone = tzp.GetString() ?? policy.Timezone;
             if (p.TryGetProperty("workingDays", out var wd) && wd.ValueKind == JsonValueKind.Array)
                 policy.WorkingDays = wd.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number).Select(x => x.GetInt32()).ToList();

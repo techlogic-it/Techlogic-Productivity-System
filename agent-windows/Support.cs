@@ -246,6 +246,10 @@ internal sealed class Policy
     public string OfficeEnd { get; set; } = "18:00";
     public List<int> WorkingDays { get; set; } = new() { 1, 2, 3, 4, 5 };
     public string Timezone { get; set; } = "Europe/London";
+    // PT-104: screenshots only between these local times on working days (null = always).
+    public string? ScreenshotStart { get; set; }
+    public string? ScreenshotEnd { get; set; }
+    public bool InScreenshotWindow(DateTime utcNow) => OfficeHours.InWindow(utcNow, this, ScreenshotStart, ScreenshotEnd);
 
     // OH1: true when capture must pause now because it is outside office hours.
     public bool PausedOutsideHours(DateTime utcNow) =>
@@ -425,6 +429,19 @@ internal static class OfficeHours
         if (!p.WorkingDays.Contains(isoDay)) return false;
         var minute = local.Hour * 60 + local.Minute;
         return minute >= start && minute < end;
+    }
+
+    // PT-104: inside [start, end) local time on a working day. No (valid) window = always.
+    public static bool InWindow(DateTime utc, Policy p, string? start, string? end)
+    {
+        if (!TryMinutes(start, out var s) || !TryMinutes(end, out var e) || e <= s) return true;
+        TimeZoneInfo tz;
+        try { tz = TimeZoneInfo.FindSystemTimeZoneById(p.Timezone); } catch { return true; }
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz);
+        var isoDay = local.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)local.DayOfWeek;
+        if (!p.WorkingDays.Contains(isoDay)) return false;
+        var minute = local.Hour * 60 + local.Minute;
+        return minute >= s && minute < e;
     }
 
     private static bool TryMinutes(string? hhmm, out int minutes)

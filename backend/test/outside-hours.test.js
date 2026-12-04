@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveOutsideHours, isOfficeTime, clipToOffice, filterUpload, agentOfficeHours } from '../src/lib/outside-hours.js';
+import { effectiveOutsideHours, isOfficeTime, clipToOffice, filterUpload, agentOfficeHours, inScreenshotWindow } from '../src/lib/outside-hours.js';
 import { officeConfig } from '../src/lib/monitoring-rollup.js';
 
 // 09:00-17:00 Mon-Fri, London. 1 Dec 2026 is a Tuesday (GMT, UTC+0).
@@ -57,4 +57,14 @@ test('OH1 AC: with IGNORE nothing outside office hours is stored; OVERTIME keeps
 
 test('OH1: office hours are sent to the agent as HH:mm, ISO weekdays and IANA zone', () => {
   assert.deepEqual(agentOfficeHours(cfg), { officeStart: '09:00', officeEnd: '17:00', workingDays: [1, 2, 3, 4, 5], timezone: 'Europe/London' });
+});
+
+test('PT-104: screenshots only inside the company window on working days; no window = always', () => {
+  const w = { screenshotStart: '08:00', screenshotEnd: '20:00' };
+  assert.equal(inScreenshotWindow(at('2026-12-01T19:30:00Z'), w, cfg), true, '19:30 Tue, after office hours but inside the window');
+  assert.equal(inScreenshotWindow(at('2026-12-01T20:00:00Z'), w, cfg), false);
+  assert.equal(inScreenshotWindow(at('2026-12-02T02:00:00Z'), w, cfg), false, 'overnight');
+  assert.equal(inScreenshotWindow(at('2026-12-05T12:00:00Z'), w, cfg), false, 'Saturday');
+  assert.equal(inScreenshotWindow(at('2026-12-02T02:00:00Z'), {}, cfg), true);
+  assert.equal(inScreenshotWindow(at('2026-12-02T02:00:00Z'), { screenshotStart: '20:00', screenshotEnd: '08:00' }, cfg), true, 'invalid window ignored');
 });
