@@ -8,6 +8,7 @@ import AppUsageBars from '../components/AppUsageBars';
 import { EmployeeDeviceBanner } from '../components/DeviceHealth';
 import DayStrip from '../components/DayStrip';
 import { SnoozeControl } from '../components/Snooze';
+import ScreenshotViewer from '../components/ScreenshotViewer';
 
 // C4: session markers and locked/asleep shading on the day strip.
 const SESSION_MARKERS = { LOGIN: 'Signed in', LOGOUT: 'Signed out', SHUTDOWN: 'Shut down', WAKE: 'Woke', SLEEP: 'Went to sleep' };
@@ -217,6 +218,16 @@ export default function PortalEmployee() {
     return map;
   }, [events, screenshots]);
 
+  // PT-106: full-size viewer over the screenshots that have an image.
+  const viewable = useMemo(() => screenshots.filter((s) => s.url), [screenshots]);
+  const [viewerIndex, setViewerIndex] = useState(null);
+  const openViewer = (shot) => { const i = viewable.findIndex((v) => v.id === shot.id); if (i >= 0) setViewerIndex(i); };
+  const appAt = (when) => {
+    const t = new Date(when).getTime();
+    const e = events.find((ev) => !ev.isIdle && new Date(ev.startTime).getTime() <= t && t <= new Date(ev.endTime || ev.startTime).getTime());
+    return e ? (e.resolvedDisplayName || e.processName) : null;
+  };
+
   // OH1: this person's outside-office-hours choice ('' = follow the company).
   const [ohMsg, setOhMsg] = useState('');
   const saveOutsideHours = async (value) => {
@@ -422,11 +433,11 @@ export default function PortalEmployee() {
           </div>
           {!shotsCollapsed && <div className="p-4 flex gap-3 overflow-x-auto">
             {screenshots.map((s) => (s.url ? (
-              <a key={s.id} href={s.url} target="_blank" rel="noreferrer" title={fmtTime(s.capturedAt)}
+              <button key={s.id} onClick={() => openViewer(s)} title={`View screenshot at ${fmtTime(s.capturedAt)}`}
                 className="shrink-0 block w-32 rounded-lg overflow-hidden border border-gray-200 hover:border-teal-400 transition-colors">
                 <img src={s.url} alt={fmtTime(s.capturedAt)} className="w-32 h-20 object-cover bg-gray-100" loading="lazy" />
                 <div className="text-[11px] text-gray-500 text-center py-1 bg-gray-50">{fmtTime(s.capturedAt)}</div>
-              </a>
+              </button>
             ) : (
               // Provider (Techlogic) staff: shown that a screenshot exists, never its content.
               <div key={s.id} title="Captured — Techlogic staff don't view client screenshots"
@@ -467,8 +478,8 @@ export default function PortalEmployee() {
                           <span className="text-xs text-gray-400 tabular-nums shrink-0">{fmtTime(e.startTime)}</span>
                           <span className={`text-sm font-medium truncate ${e.isIdle ? 'text-gray-400' : 'text-gray-800'}`}>{locked ? 'Locked' : e.isIdle ? 'Idle' : (e.resolvedDisplayName || e.processName)}</span>
                           {shot && (shot.url ? (
-                            <a href={shot.url} target="_blank" rel="noreferrer" title={`Screenshot near ${fmtTime(shot.capturedAt)}`}
-                              className="shrink-0 text-gray-300 hover:text-teal-600" onClick={(ev) => ev.stopPropagation()}>📷</a>
+                            <button title={`Screenshot near ${fmtTime(shot.capturedAt)}`}
+                              className="shrink-0 text-gray-300 hover:text-teal-600" onClick={(ev) => { ev.stopPropagation(); openViewer(shot); }}>📷</button>
                           ) : (
                             <span title={`Screenshot captured near ${fmtTime(shot.capturedAt)} — hidden from Techlogic staff`}
                               className="shrink-0 text-gray-200">🔒</span>
@@ -490,6 +501,9 @@ export default function PortalEmployee() {
           </div>
         )}
       </div>
+      {viewerIndex != null && (
+        <ScreenshotViewer shots={viewable} index={viewerIndex} onIndex={setViewerIndex} onClose={() => setViewerIndex(null)} appAt={appAt} />
+      )}
     </div>
   );
 }
