@@ -1,3 +1,4 @@
+import { findUncategorised } from '../lib/uncategorised.js';
 import { OUTSIDE_HOURS_MODES } from '../lib/outside-hours.js';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -1047,6 +1048,13 @@ router.get('/apps', asyncHandler(async (req, res) => {
 
 // Set (or clear) this company's classification for an app. `category` may be a
 // built-in AppCategory OR one of the company's custom category names.
+// PT-109: apps and sites used in the last 30 days that nobody has classified.
+router.get('/apps/uncategorised', requirePortalRole('ORG_ADMIN'), asyncHandler(async (req, res) => {
+  const orgId = targetOrgId(req);
+  if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
+  res.json(await findUncategorised(orgId));
+}));
+
 router.put('/apps/classify', requirePortalRole('ORG_ADMIN'), asyncHandler(async (req, res) => {
   const orgId = targetOrgId(req);
   if (!orgId) return res.status(400).json({ error: 'organisationId is required' });
