@@ -70,6 +70,7 @@ internal static class Watchdog
             try
             {
                 if (p.Id == me || p.SessionId != session) continue;
+                ProcessGuard.Unprotect(p); // PT-116
                 p.Kill();
                 p.WaitForExit(5000);
             }

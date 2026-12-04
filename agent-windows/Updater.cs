@@ -291,7 +291,7 @@ internal static class Updater
             try
             {
                 if (p.SessionId == Process.GetCurrentProcess().SessionId && string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase))
-                { p.Kill(); p.WaitForExit(10_000); }
+                { ProcessGuard.Unprotect(p); p.Kill(); p.WaitForExit(10_000); }
             }
             catch { /* exited or not ours */ }
         }

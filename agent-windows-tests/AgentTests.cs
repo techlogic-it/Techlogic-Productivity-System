@@ -549,3 +549,38 @@ public class BrowserPolicyTests
         Assert.Equal(new[] { "*://youtube.com/*", "*://*.youtube.com/*" }, firefox.Patterns("youtube.com"));
     }
 }
+
+public class ProcessGuardTests
+{
+    [Fact]
+    public void Protected_descriptor_is_valid_and_keeps_admins_and_system()
+    {
+        Assert.StartsWith("D:P", ProcessGuard.ProtectedSddl);
+        Assert.Contains("(A;;GA;;;SY)", ProcessGuard.ProtectedSddl);
+        Assert.Contains("(A;;GA;;;BA)", ProcessGuard.ProtectedSddl);
+        var sd = new System.Security.AccessControl.RawSecurityDescriptor(ProcessGuard.ProtectedSddl);
+        Assert.Equal(3, sd.DiscretionaryAcl!.Count);
+        var open = new System.Security.AccessControl.RawSecurityDescriptor(ProcessGuard.OpenSddl("S-1-5-21-1-2-3-1001"));
+        Assert.Equal(3, open.DiscretionaryAcl!.Count);
+    }
+
+    [Fact]
+    public void Not_protected_when_running_from_a_user_folder() => Assert.False(ProcessGuard.IsPerMachineInstall());
+
+    [Fact]
+    public void A_protected_process_cannot_be_ended_by_its_owner_until_unprotected()
+    {
+        if (new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+            return; // an elevated test run is an admin, who is allowed by design
+        using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul") { CreateNoWindow = true, UseShellExecute = false })!;
+        try
+        {
+            Assert.True(ProcessGuard.Protect(child));
+            Assert.ThrowsAny<Exception>(() => System.Diagnostics.Process.GetProcessById(child.Id).Kill());
+            ProcessGuard.Unprotect(child);
+            System.Diagnostics.Process.GetProcessById(child.Id).Kill();
+            Assert.True(child.WaitForExit(5000));
+        }
+        finally { try { ProcessGuard.Unprotect(child); child.Kill(); } catch { } }
+    }
+}

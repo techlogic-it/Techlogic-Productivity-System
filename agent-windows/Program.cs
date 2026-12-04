@@ -180,6 +180,7 @@ internal static class Program
                 RequestExit = context.ExitFromAnyThread; // F5: restart into an update
                 AgentLog.Info(LogCode.Startup, "running: capture started, enrolment and policy continue in the background");
                 PerUserCleanup.RunIfPerMachine(); // PT-118
+                ProcessGuard.ProtectSelfIfPerMachine(); // PT-116
                 Application.Run(context);
             }
 
