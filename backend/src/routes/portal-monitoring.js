@@ -1502,6 +1502,12 @@ router.put(
       if (threshold.time !== undefined && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(String(threshold.time))) return res.status(400).json({ error: 'time must be HH:MM' });
       if (threshold.days !== undefined && !/^[1-7](,[1-7])*$/.test(String(threshold.days))) return res.status(400).json({ error: 'days must be like 1,2,3,4,5' });
     }
+    // PT-112: "inactive too long" takes a time limit in minutes.
+    if (type === 'INACTIVE_TOO_LONG' && threshold && threshold.thresholdMinutes !== undefined) {
+      const n = Number(threshold.thresholdMinutes);
+      if (!Number.isInteger(n) || n < 15 || n > 480) return res.status(400).json({ error: 'The time limit must be 15 to 480 minutes.' });
+      threshold.thresholdMinutes = n;
+    }
     const data = {
       // E4: roles that get this rule; [] or '' resets to the default.
       ...(roles !== undefined ? { roles: parseRoles(roles).join(',') || null } : {}),

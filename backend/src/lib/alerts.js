@@ -15,6 +15,7 @@ import { isSnoozed as snoozeCheck } from './snooze.js';
 import { coverageOverview } from './coverage.js';
 import { parseRoles, defaultRoles, pickUserRecipients, CRITICAL_TYPES, unsubscribeUrl } from './notification-prefs.js';
 import { checkNoSignIn } from './attendance-alerts.js';
+import { checkInactivity } from './inactivity-alerts.js';
 import { wantsChat, postAlertToChat } from './chat-webhooks.js';
 
 export const DEFAULT_RULES = Object.freeze({
@@ -33,6 +34,9 @@ export const DEFAULT_RULES = Object.freeze({
   // C6: optional, off until a company turns it on. Department managers (their
   // department only) and admins by default.
   NO_SIGN_IN_BY: { recipients: ['admins'], timing: 'immediate', time: '10:00', days: '1,2,3,4,5', defaultOff: true, roles: ['ORG_ADMIN', 'GROUP_ADMIN'] },
+  // PT-112: optional, off until a company turns it on. Away or locked longer
+  // than thresholdMinutes during office hours.
+  INACTIVE_TOO_LONG: { recipients: ['admins'], timing: 'immediate', thresholdMinutes: 90, defaultOff: true, roles: ['ORG_ADMIN', 'GROUP_ADMIN'] },
 });
 
 // Health state -> alert type opened while the device is in that state.
@@ -265,6 +269,11 @@ export async function runAlertChecks({ now = new Date() } = {}) {
     // C6: optional "not signed in by" alert.
     if (rules.NO_SIGN_IN_BY?.enabled) {
       try { await checkNoSignIn({ org, rule: rules.NO_SIGN_IN_BY, now, openAlert }); } catch (e) { console.error(`[alerts] no-sign-in check failed for ${org.id}: ${e.message}`); }
+    }
+
+    // PT-112: optional "inactive too long" alert.
+    if (rules.INACTIVE_TOO_LONG?.enabled) {
+      try { await checkInactivity({ org, rule: rules.INACTIVE_TOO_LONG, now, openAlert }); } catch (e) { console.error(`[alerts] inactivity check failed for ${org.id}: ${e.message}`); }
     }
 
     const cov = coverage.get(org.id);

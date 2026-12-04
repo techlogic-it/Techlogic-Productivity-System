@@ -8,7 +8,7 @@ import { errorMessage, stateMessage } from './health-messages.js';
 export const ALERT_TYPES = [
   'AGENT_SILENT', 'AGENT_NEVER_REPORTED', 'AGENT_DEGRADED', 'EMPLOYEE_NOT_MONITORED',
   'SEAT_LIMIT_NEAR', 'SEAT_LIMIT_REACHED', 'STORAGE_FAILURE', 'AGENT_OUTDATED',
-  'CLOCK_SKEW', 'COMPANY_COVERAGE_LOW', 'PLATFORM_INCIDENT', 'DEVICE_RECOVERED', 'NO_SIGN_IN_BY',
+  'CLOCK_SKEW', 'COMPANY_COVERAGE_LOW', 'PLATFORM_INCIDENT', 'DEVICE_RECOVERED', 'NO_SIGN_IN_BY', 'INACTIVE_TOO_LONG',
 ];
 
 const SUPPORT = process.env.SUPPORT_EMAIL || 'support@techlogicservices.co.uk';
@@ -116,6 +116,15 @@ const T = {
     facts: [['Date', c.details?.date || ''], ['Rule', `No sign-in by ${c.details?.time || ''}`]],
     cause: 'They may be on leave, ill, working on another PC, or running late.',
     steps: ['Check with them or their team.', 'If they are on leave, snooze them on their page so this alert is not sent.'],
+    button: ['Open their page', `/portal/employees/${encodeURIComponent(c.details?.employeeId || '')}`],
+  }),
+  // PT-112: optional inactivity alert.
+  INACTIVE_TOO_LONG: (c) => ({
+    subject: `${c.person?.name || 'Someone'} has been ${String(c.details?.status || 'away').toLowerCase()} for over ${c.details?.minutes || 90} minutes`,
+    intro: `${c.person?.name || 'This person'} has been ${String(c.details?.status || 'away').toLowerCase()} on their PC for more than ${c.details?.minutes || 90} minutes during office hours.`,
+    facts: [['Since', c.details?.since ? fmtTime(new Date(c.details.since), c.timezone) : ''], ['Rule', `Away or locked over ${c.details?.minutes || 90} minutes`]],
+    cause: 'They may be in a meeting, on a call away from the PC, on a break, or have left for the day.',
+    steps: ['Check with them or their team.', 'If they are on leave, snooze them on their page so this alert is not sent.', 'Change the time limit or turn this alert off on the Notifications page.'],
     button: ['Open their page', `/portal/employees/${encodeURIComponent(c.details?.employeeId || '')}`],
   }),
   PLATFORM_INCIDENT: (c) => ({
