@@ -14,6 +14,30 @@ const SESSION_MARKERS = { LOGIN: 'Signed in', LOGOUT: 'Signed out', SHUTDOWN: 'S
 const AWAY_STYLE = { backgroundImage: 'repeating-linear-gradient(-45deg, #a5b4fc 0 2px, #e0e7ff 2px 6px)' };
 import { usePortalAuth } from '../PortalAuthContext';
 
+// PT-113: collapsible sections, remembered per browser (storage may be blocked).
+const COLLAPSE_KEY = 'tps.employee.collapsed';
+function readCollapsed() {
+  try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}') || {}; } catch { return {}; }
+}
+function useCollapsed(name) {
+  const [collapsed, setCollapsed] = useState(() => !!readCollapsed()[name]);
+  const toggle = () => setCollapsed((c) => {
+    const next = !c;
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify({ ...readCollapsed(), [name]: next })); } catch { /* not remembered */ }
+    return next;
+  });
+  return [collapsed, toggle];
+}
+function CollapseButton({ collapsed, onClick, label }) {
+  return (
+    <button onClick={onClick} aria-expanded={!collapsed} title={collapsed ? `Show ${label}` : `Hide ${label}`}
+      className="ml-2 rounded px-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 text-base leading-none">
+      {collapsed ? '▸' : '▾'}
+    </button>
+  );
+}
+const TIMELINE_PAGE = 50;
+
 // Browsers are one process for every tab, so a per-process total would just say
 // "Microsoft Edge". Label browser rows by their window-title's first segment
 // (e.g. "YouTube", "ChatGPT") so sites show up individually.
@@ -47,6 +71,10 @@ export default function PortalEmployee() {
   const [date, setDate] = useState(/^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('date') || '') ? searchParams.get('date') : fmtDateInput(new Date()));
   const [events, setEvents] = useState([]);
   const [screenshots, setScreenshots] = useState([]);
+  const [appsCollapsed, toggleApps] = useCollapsed('apps'); // PT-113
+  const [shotsCollapsed, toggleShots] = useCollapsed('screenshots');
+  const [timelineCollapsed, toggleTimeline] = useCollapsed('timeline');
+  const [showAllTimeline, setShowAllTimeline] = useState(false);
   const [gapInfo, setGapInfo] = useState({ gaps: [] }); // G12
   const [sessions, setSessions] = useState(null); // C4
   const [loading, setLoading] = useState(true);
@@ -350,9 +378,12 @@ export default function PortalEmployee() {
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden mb-6">
         <div className="px-4 py-3 border-b border-gray-100 font-semibold text-gray-700 text-sm flex items-center justify-between">
           <span>Apps &amp; sites</span>
-          {windowed && <span className="text-xs font-normal text-gray-400">{fromTime || '00:00'}–{toTime || '23:59'}</span>}
+          <span className="flex items-center">
+            {windowed && <span className="text-xs font-normal text-gray-400">{fromTime || '00:00'}–{toTime || '23:59'}</span>}
+            <CollapseButton collapsed={appsCollapsed} onClick={toggleApps} label="apps and sites" />
+          </span>
         </div>
-        {loading ? (
+        {appsCollapsed ? null : loading ? (
           <div className="p-6 text-gray-400 text-sm">Loading…</div>
         ) : appBreakdown.length === 0 ? (
           <div className="p-6 text-gray-400 text-sm">{windowed ? 'No app activity in the selected time window.' : 'No app activity recorded for this day.'}</div>
@@ -385,10 +416,11 @@ export default function PortalEmployee() {
 
       {screenshots.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden mb-6">
-          <div className="px-4 py-3 border-b border-gray-100 font-semibold text-gray-700 text-sm">
-            Screenshots <span className="font-normal text-gray-400">({screenshots.length})</span>
+          <div className="px-4 py-3 border-b border-gray-100 font-semibold text-gray-700 text-sm flex items-center justify-between">
+            <span>Screenshots <span className="font-normal text-gray-400">({screenshots.length})</span></span>
+            <CollapseButton collapsed={shotsCollapsed} onClick={toggleShots} label="screenshots" />
           </div>
-          <div className="p-4 flex gap-3 overflow-x-auto">
+          {!shotsCollapsed && <div className="p-4 flex gap-3 overflow-x-auto">
             {screenshots.map((s) => (s.url ? (
               <a key={s.id} href={s.url} target="_blank" rel="noreferrer" title={fmtTime(s.capturedAt)}
                 className="shrink-0 block w-32 rounded-lg overflow-hidden border border-gray-200 hover:border-teal-400 transition-colors">
@@ -403,23 +435,26 @@ export default function PortalEmployee() {
                 <div className="text-[11px] text-gray-500 text-center py-1 bg-gray-100">{fmtTime(s.capturedAt)}</div>
               </div>
             )))}
-          </div>
+          </div>}
         </div>
       )}
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         <div className="px-4 py-3 border-b border-gray-100 font-semibold text-gray-700 text-sm flex items-center justify-between">
           <span>Timeline</span>
-          {windowed && <span className="text-xs font-normal text-gray-400">{filteredEvents.length} of {events.length} entries · {fromTime || '00:00'}–{toTime || '23:59'}</span>}
+          <span className="flex items-center">
+            {windowed && <span className="text-xs font-normal text-gray-400">{filteredEvents.length} of {events.length} entries · {fromTime || '00:00'}–{toTime || '23:59'}</span>}
+            <CollapseButton collapsed={timelineCollapsed} onClick={toggleTimeline} label="timeline" />
+          </span>
         </div>
-        {loading ? (
+        {timelineCollapsed ? null : loading ? (
           <div className="p-6 text-gray-400 text-sm">Loading…</div>
         ) : filteredEvents.length === 0 ? (
           <div className="p-6 text-gray-400 text-sm">{windowed && events.length > 0 ? 'No activity in the selected time window.' : gapInfo.gaps?.length ? 'No data: the agent was not reporting on this day.' : 'No activity recorded for this day.'}</div>
         ) : (
           <div className="p-4 pl-5">
             <ol className="relative border-l-2 border-gray-100 ml-2">
-              {filteredEvents.map((e) => {
+              {(showAllTimeline ? filteredEvents : filteredEvents.slice(0, TIMELINE_PAGE)).map((e) => {
                 const shot = screenshotByEventId.get(e.id);
                 // The agent records locked time as an idle interval of process LOCKED (B4).
                 const locked = e.isIdle && e.processName === 'LOCKED';
@@ -447,6 +482,11 @@ export default function PortalEmployee() {
                 );
               })}
             </ol>
+            {filteredEvents.length > TIMELINE_PAGE && (
+              <button onClick={() => setShowAllTimeline((v) => !v)} className="mt-3 ml-2 text-sm text-teal-700 hover:underline">
+                {showAllTimeline ? `Show latest ${TIMELINE_PAGE} only` : `Show all ${filteredEvents.length} entries`}
+              </button>
+            )}
           </div>
         )}
       </div>
